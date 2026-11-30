@@ -23,6 +23,10 @@ export interface LiveTelemetrySnapshot {
   meshesMb: number;
   audioMb: number;
   runtimeMb: number;
+  vramBudgetMb?: number;
+  vtActiveHighRes?: number;
+  vtEvictedCount?: number;
+  vtTotalTiles?: number;
 }
 
 export interface StudioBrief {
@@ -369,3 +373,152 @@ export interface StudioProjectState {
   syncProtocol?: SyncProtocolSnapshot;
 }
 
+export type CiCdTargetPlatform = 'all' | 'android_apk' | 'desktop_exe';
+export type CiCdStageStatus = 'passed' | 'failed' | 'blocked';
+
+export interface CiCdPipelineStageResult {
+  stageNumber: 1 | 2 | 3 | 4;
+  id: 'code_tests' | 'asset_validation' | 'binary_compile' | 'telemetry_release';
+  name: string;
+  status: CiCdStageStatus;
+  durationMs: number;
+  summary: string;
+  metrics: string[];
+}
+
+export interface CiCdErrorLogEntry {
+  stageId: CiCdPipelineStageResult['id'];
+  severity: 'warning' | 'error';
+  code: string;
+  message: string;
+  remediation: string;
+}
+
+export interface DesktopExeBuildPack {
+  exeName: string;
+  cmakeListsTxt: string;
+  desktopMainCpp: string;
+  buildWin64Ps1: string;
+  ciWorkflowYaml: string;
+}
+
+export interface CiCdArtifactSummary {
+  name: string;
+  target: 'Android APK' | 'Desktop EXE' | 'CI/CD' | 'Bundle';
+  sizeLabel: string;
+  checksum: string;
+}
+
+export interface CiCdPipelineRunReport {
+  runId: string;
+  versionTag: string;
+  targetMode: CiCdTargetPlatform;
+  overallStatus: 'passed' | 'failed';
+  executedAt: string;
+  totalDurationMs: number;
+  stages: CiCdPipelineStageResult[];
+  errorLogs: CiCdErrorLogEntry[];
+  assetReport: PreBuildAssetValidationReport;
+  testResults: AutomatedTestCaseResult[];
+  buildRecord: BuildRecordItem;
+  artifacts: CiCdArtifactSummary[];
+  updatedTechDocsMd?: string;
+}
+
+export type AgentPodCategory = 'GDD' | 'Assets' | 'Code' | 'QA';
+
+export interface AgentBlueprintWaveNode {
+  id: string;
+  role: string;
+  triadRole: StudioTriadRole;
+  podCategory: AgentPodCategory;
+  dependsOn: string[];
+  skills: string[];
+  latencyMs: number;
+  approved: boolean;
+}
+
+export interface AgentBlueprintWave {
+  waveIndex: number;
+  label: string;
+  executionMode: 'barrier_root' | 'parallel_pod' | 'convergence_gate';
+  nodes: AgentBlueprintWaveNode[];
+}
+
+export interface MultiAgentArchitectureBlueprint {
+  protocolVersion: string;
+  syncSnapshot: SyncProtocolSnapshot;
+  totalAgents: number;
+  waveCount: number;
+  maxParallelism: number;
+  serialLatencyMs: number;
+  parallelCriticalPathMs: number;
+  speedupFactor: string;
+  waves: AgentBlueprintWave[];
+  channels: Array<{
+    channel: NonNullable<EventBusMessage['channel']>;
+    producerPod: string;
+    consumerPod: string;
+    topicPattern: string;
+    guarantee: string;
+  }>;
+  bottleneckMitigations: Array<{
+    title: string;
+    mechanism: string;
+    metricBound: string;
+  }>;
+  blueprintMarkdown: string;
+}
+
+export interface VirtualTextureSlotConfig {
+  id: string;
+  posX: number;
+  posZ: number;
+  radius: number;
+  highResMb: number;
+  lowMipMb: number;
+  pinned?: boolean;
+  activeRefs?: number;
+  startHighRes?: boolean;
+}
+
+export interface VirtualTextureBudgetStats {
+  activeVramMb: number;
+  lowMipVramMb: number;
+  budgetCapMb: number;
+  hard1GbCapMb: number;
+  totalTiles: number;
+  highResResidentCount: number;
+  evictedThisStep: number;
+  promotedThisStep: number;
+  totalEvictions: number;
+  peakVramMb: number;
+  under1GbCap: boolean;
+}
+
+export type BuildAuditorCategory = 'dead_code' | 'double_constructor' | 'asset_budget';
+
+export interface BuildAuditorFinding {
+  id: string;
+  category: BuildAuditorCategory;
+  severity: 'warning' | 'error';
+  source: 'stateMachine.ts' | 'assetConfig';
+  symbol: string;
+  message: string;
+  remediation: string;
+}
+
+export interface BuildAuditorReport {
+  auditId: string;
+  passed: boolean;
+  scannedAt: string;
+  statesScanned: number;
+  transitionsScanned: number;
+  assetsScanned: number;
+  deadCodeCount: number;
+  doubleConstructorCount: number;
+  assetBudgetCount: number;
+  findings: BuildAuditorFinding[];
+  summaryTitle: string;
+  summaryBody: string;
+}

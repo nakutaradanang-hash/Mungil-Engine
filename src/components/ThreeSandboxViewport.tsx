@@ -38,6 +38,10 @@ import {
   fastClampDt,
   isValidMove,
 } from '../engine/qolbuCore';
+import {
+  VT_ALLOCATOR_CONSTANTS,
+  ZeroGcVirtualTextureAllocator,
+} from '../engine/virtualTextureAllocator';
 import type {
   CameraPreset3D,
   GameRunStatus,
@@ -282,6 +286,10 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
     meshesMb: 44,
     audioMb: 16,
     runtimeMb: 21.4,
+    vramBudgetMb: 160,
+    vtActiveHighRes: 4,
+    vtEvictedCount: 0,
+    vtTotalTiles: 11,
   });
   const activeMetricsRef = externalMetricsRef ?? internalMetricsRef;
 
@@ -812,6 +820,48 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
     };
     syncPillarMatrices(initCfg.pillarScale);
     scene.add(pShadows, pPlinths, pShafts, pBands, pCaps);
+
+    // Zero-GC Virtual Texturing Memory Budget Allocator (strictly < 1GB VRAM / <= 160MB Itel A70)
+    const vtAllocator = new ZeroGcVirtualTextureAllocator(
+      VT_ALLOCATOR_CONSTANTS.MOBILE_ITEL_TEX_CAP_MB,
+      18,
+      16
+    );
+    const vtSectorTextures: Array<THREE.CanvasTexture | null> = new Array(16).fill(null);
+    vtAllocator.registerTile(
+      { id: 'core_hero_shadows', posX: 0, posZ: 8, radius: 4, highResMb: 10, lowMipMb: 4, pinned: true, activeRefs: 1, startHighRes: true },
+      0
+    );
+    const groundVtSlot = vtAllocator.registerTile(
+      { id: 'sanctuary_ground_highres', posX: 0, posZ: 0, radius: 22, highResMb: 52, lowMipMb: 14, pinned: false, activeRefs: 1, startHighRes: true },
+      0
+    );
+    for (let i = 0; i < pillarPositions.length; i++) {
+      const [px, pz] = pillarPositions[i];
+      vtAllocator.registerTile(
+        { id: `pillar_sector_${i}`, posX: px, posZ: pz, radius: 3.5, highResMb: 24, lowMipMb: 4, pinned: false, activeRefs: 1, startHighRes: true },
+        0
+      );
+    }
+    vtAllocator.registerTile(
+      { id: 'north_gate_shrine_vt', posX: 0, posZ: -11.5, radius: 4.5, highResMb: 36, lowMipMb: 6, pinned: false, activeRefs: 1, startHighRes: true },
+      0
+    );
+
+    const onEvictVtSlot = (slotIdx: number) => {
+      const sectorTex = vtSectorTextures[slotIdx];
+      if (sectorTex) {
+        sectorTex.dispose();
+        vtSectorTextures[slotIdx] = null;
+      }
+      if (slotIdx === groundVtSlot && loadedFloorTex) {
+        groundMat.map = proceduralGroundTex;
+        groundMat.needsUpdate = true;
+        loadedFloorTex.dispose();
+        loadedFloorTex = null;
+      }
+    };
+    const camForwardScratch = new THREE.Vector3();
 
     // Central Sanctuary Gate Obelisk (Goal)
     const gateGroup = new THREE.Group();
@@ -1729,10 +1779,27 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
 
       renderer.render(scene, camera);
 
+      camera.getWorldDirection(camForwardScratch);
+      const targetVtCapMb =
+        qMode === 'itel_a70_eco'
+          ? VT_ALLOCATOR_CONSTANTS.MOBILE_ITEL_TEX_CAP_MB
+          : qMode === 'hd_stylized'
+            ? VT_ALLOCATOR_CONSTANTS.HD_STYLIZED_TEX_CAP_MB
+            : VT_ALLOCATOR_CONSTANTS.ULTRA_DESKTOP_TEX_CAP_MB;
+      vtAllocator.setBudgetCapMb(targetVtCapMb);
+      const vtStats = vtAllocator.stepVisibilityAndEvict(
+        camera.position.x,
+        camera.position.z,
+        camForwardScratch.x,
+        camForwardScratch.z,
+        tickStart,
+        onEvictVtSlot
+      );
+
       const frameMs = Math.max(0.4, performance.now() - tickStart);
       const dc = renderer.info.render.calls;
       const tris = renderer.info.render.triangles;
-      const texMb = Number((84 + (qMode === 'ultra_pbr' ? 68 : qMode === 'hd_stylized' ? 32 : 22)).toFixed(1));
+      const texMb = Math.min(VT_ALLOCATOR_CONSTANTS.HARD_VRAM_CAP_1GB_MB - 1, vtStats.activeVramMb);
       const meshMb = Number((38 + (tris / 60000) * 26).toFixed(1));
       const audioMb = 16.0;
       const runtimeMb = 21.4;
@@ -1750,6 +1817,10 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
       liveRef.audioMb = audioMb;
       liveRef.runtimeMb = runtimeMb;
       liveRef.memoryMb = totalMem;
+      liveRef.vramBudgetMb = vtStats.budgetCapMb;
+      liveRef.vtActiveHighRes = vtStats.highResResidentCount;
+      liveRef.vtEvictedCount = vtStats.totalEvictions;
+      liveRef.vtTotalTiles = vtStats.totalTiles;
 
       hudSyncTimer += dt;
       if (hudSyncTimer >= 0.45) {
@@ -1806,6 +1877,10 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
       stoneBump.dispose();
       proceduralGroundTex.dispose();
       if (loadedFloorTex) loadedFloorTex.dispose();
+      for (let i = 0; i < vtSectorTextures.length; i++) {
+        vtSectorTextures[i]?.dispose();
+        vtSectorTextures[i] = null;
+      }
       if (envRenderTarget) envRenderTarget.dispose();
       pmrem.dispose();
       renderer.dispose();

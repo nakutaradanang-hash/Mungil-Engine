@@ -21,6 +21,7 @@ export const ProfilerOverlay: React.FC<ProfilerOverlayProps> = ({
   const memElRef = useRef<HTMLSpanElement | null>(null);
   const dcElRef = useRef<HTMLSpanElement | null>(null);
   const memBreakElRef = useRef<HTMLDivElement | null>(null);
+  const vtStatsElRef = useRef<HTMLDivElement | null>(null);
   const texBarElRef = useRef<HTMLDivElement | null>(null);
   const meshBarElRef = useRef<HTMLDivElement | null>(null);
   const audioBarElRef = useRef<HTMLDivElement | null>(null);
@@ -47,6 +48,11 @@ export const ProfilerOverlay: React.FC<ProfilerOverlayProps> = ({
 
         if (memBreakElRef.current) {
           memBreakElRef.current.textContent = `Tex ${m.texturesMb.toFixed(0)} · Mesh ${m.meshesMb.toFixed(0)} · Aud ${m.audioMb.toFixed(0)} MB`;
+        }
+        if (vtStatsElRef.current) {
+          const vtCap = m.vramBudgetMb ?? 160;
+          const evicted = m.vtEvictedCount ?? 0;
+          vtStatsElRef.current.textContent = `VT ${m.texturesMb.toFixed(0)}/${vtCap}MB · ${evicted} Evicted (<1GB)`;
         }
 
         const cap = QOLBU_CONSTANTS.MEMORY_BUDGET_MB;
@@ -161,6 +167,13 @@ export const ProfilerOverlay: React.FC<ProfilerOverlayProps> = ({
         </div>
         <div ref={memBreakElRef} className="font-mono text-[9px] tabular-nums text-slate-400">
           Tex 106 · Mesh 44 · Aud 16 MB
+        </div>
+        <div
+          ref={vtStatsElRef}
+          data-testid="profiler-vt-stats"
+          className="font-mono text-[9px] tabular-nums text-emerald-400"
+        >
+          VT 106/160MB · 0 Evicted (&lt;1GB)
         </div>
       </div>
     </aside>

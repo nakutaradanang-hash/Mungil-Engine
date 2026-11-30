@@ -6,19 +6,21 @@ import {
   Compass,
   Download,
   FileText,
+  GitMerge,
   Lock,
   Mic,
   MicOff,
   Palette,
   Play,
   RefreshCw,
+  ShieldCheck,
   Sliders,
   Sparkles,
   Users,
   Zap,
 } from 'lucide-react';
 import { downloadTextFile, sanitizeSlug } from '../engine/ioUtils';
-import { generatePlayableHtml5Export } from '../engine/studioPipeline';
+import { buildMultiAgentArchitectureBlueprint, generatePlayableHtml5Export } from '../engine/studioPipeline';
 import type {
   AudioScaleId,
   GameRuntimeConfig,
@@ -85,7 +87,8 @@ export const DirectorGddPanel: React.FC<DirectorGddPanelProps> = ({
   const [titleInput, setTitleInput] = useState(project.brief.title);
   const [compareMode, setCompareMode] = useState(false);
   const [customizerOpen, setCustomizerOpen] = useState(true);
-  const [activeDocTab, setActiveDocTab] = useState<'agents' | 'gdd' | 'style' | 'techdocs' | 'playable'>('agents');
+  const [activeDocTab, setActiveDocTab] = useState<'agents' | 'blueprint' | 'gdd' | 'style' | 'techdocs' | 'playable'>('agents');
+  const [selectedPodFilter, setSelectedPodFilter] = useState<'all' | 'GDD' | 'Assets' | 'Code' | 'QA'>('all');
   const [triadFilter, setTriadFilter] = useState<'all' | StudioTriadRole>('all');
   const [recording, setRecording] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
@@ -99,6 +102,7 @@ export const DirectorGddPanel: React.FC<DirectorGddPanelProps> = ({
   }, [project.brief.prompt, project.brief.title]);
 
   const playableHtml = useMemo(() => generatePlayableHtml5Export(project), [project]);
+  const blueprint = useMemo(() => buildMultiAgentArchitectureBlueprint(project), [project]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -475,6 +479,7 @@ export const DirectorGddPanel: React.FC<DirectorGddPanelProps> = ({
         <div className="flex flex-wrap items-center gap-2">
           {[
             { id: 'agents', label: `18-Agent Studio (${approvedCount}/18)`, icon: Users },
+            { id: 'blueprint', label: 'Blueprint & Protocol', icon: GitMerge },
             { id: 'gdd', label: 'GDD Blueprint', icon: FileText },
             { id: 'style', label: 'Style Bible', icon: Palette },
             { id: 'techdocs', label: 'Auto Tech Docs', icon: Download },
@@ -485,8 +490,9 @@ export const DirectorGddPanel: React.FC<DirectorGddPanelProps> = ({
               <button
                 key={tab.id}
                 type="button"
+                data-testid={`director-tab-${tab.id}`}
                 onClick={() => setActiveDocTab(tab.id as typeof activeDocTab)}
-                className={`inline-flex h-9 items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg px-3.5 text-xs font-semibold ${
+                className={`inline-flex h-10 sm:h-9 items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg px-3.5 text-xs font-semibold ${
                   activeDocTab === tab.id
                     ? 'bg-amber-500 text-slate-950'
                     : 'border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
@@ -770,6 +776,206 @@ export const DirectorGddPanel: React.FC<DirectorGddPanelProps> = ({
                     </div>
                     <div className="font-semibold text-slate-800 dark:text-slate-200">{ev.fromAgent}</div>
                     <p className="text-slate-600 dark:text-slate-400">{ev.payload}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Multi-Agent Architectural Blueprint & Event-Driven Sync Protocol */}
+      {activeDocTab === 'blueprint' && (
+        <div data-testid="multi-agent-blueprint-view" className="space-y-5">
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <p className="font-mono text-xs uppercase text-amber-600 dark:text-amber-400">
+                  {blueprint.protocolVersion} · Topological DAG &amp; Non-Blocking Pod Orchestration
+                </p>
+                <h3 className="font-display text-base font-semibold text-slate-900 dark:text-white">
+                  Multi-Agent System Architectural Blueprint
+                </h3>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  data-testid="download-blueprint-md-btn"
+                  onClick={() =>
+                    downloadTextFile(
+                      blueprint.blueprintMarkdown,
+                      `${sanitizeSlug(project.brief.title)}-agent-blueprint.md`,
+                      'text/markdown;charset=utf-8'
+                    )
+                  }
+                  className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg bg-amber-500 px-3.5 text-xs font-semibold text-slate-950 hover:bg-amber-400"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Download Blueprint (.md)
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3">
+                <div className="text-slate-500">DAG Execution Waves</div>
+                <div className="font-mono text-lg font-bold tabular-nums text-slate-900 dark:text-white">
+                  {blueprint.waveCount} Waves
+                </div>
+                <div className="font-mono text-[11px] text-slate-500 tabular-nums">
+                  Max {blueprint.maxParallelism} parallel pods/wave
+                </div>
+              </div>
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3">
+                <div className="text-slate-500">Critical Path Speedup</div>
+                <div className="font-mono text-lg font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
+                  {blueprint.speedupFactor}
+                </div>
+                <div className="font-mono text-[11px] text-slate-500 tabular-nums">
+                  {blueprint.parallelCriticalPathMs}ms vs {blueprint.serialLatencyMs}ms serial
+                </div>
+              </div>
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3">
+                <div className="text-slate-500">Sync Barrier Tokens</div>
+                <div className="font-mono text-sm font-bold tabular-nums text-amber-600 dark:text-amber-400 mt-1">
+                  {blueprint.syncSnapshot.designTokenHash}
+                </div>
+                <div className="font-mono text-[11px] text-slate-500 tabular-nums">
+                  FSM {blueprint.syncSnapshot.stateChecksum}
+                </div>
+              </div>
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3">
+                <div className="text-slate-500">Correlation Lock</div>
+                <div className="font-mono text-sm font-bold text-slate-900 dark:text-white mt-1">
+                  {blueprint.syncSnapshot.correlationId}
+                </div>
+                <div className="font-mono text-[11px] text-emerald-600 dark:text-emerald-400">
+                  {blueprint.syncSnapshot.barrierLocked ? 'BARRIER LOCKED' : 'DRIFT DETECTED'}
+                </div>
+              </div>
+            </div>
+
+            {/* Pod Task Assignment Filter */}
+            <div className="flex flex-wrap items-center gap-2 text-xs pt-1">
+              <span className="text-slate-500 dark:text-slate-400">Filter Pod Assignment:</span>
+              {(['all', 'GDD', 'Assets', 'Code', 'QA'] as const).map((pod) => (
+                <button
+                  key={pod}
+                  type="button"
+                  onClick={() => setSelectedPodFilter(pod)}
+                  className={`h-8 rounded-lg px-3 text-xs font-semibold ${
+                    selectedPodFilter === pod
+                      ? 'bg-amber-500 text-slate-950'
+                      : 'border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  {pod === 'all' ? 'All Pods (GDD · Assets · Code · QA)' : `${pod} Pod`}
+                </button>
+              ))}
+            </div>
+
+            {/* Topological Execution Waves */}
+            <div className="space-y-2.5">
+              {blueprint.waves.map((wave) => {
+                const visibleNodes = wave.nodes.filter(
+                  (n) => selectedPodFilter === 'all' || n.podCategory === selectedPodFilter
+                );
+                if (visibleNodes.length === 0) return null;
+                return (
+                  <div
+                    key={wave.waveIndex}
+                    className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3.5 space-y-2.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="font-mono font-bold text-slate-900 dark:text-white">
+                        {wave.label}
+                      </span>
+                      <span className="font-mono text-[11px] uppercase text-amber-600 dark:text-amber-400">
+                        {wave.executionMode.replace(/_/g, ' ')}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                      {visibleNodes.map((node) => (
+                        <div
+                          key={node.id}
+                          className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-2.5 text-xs space-y-1"
+                        >
+                          <div className="flex items-center justify-between gap-1 font-mono text-[11px]">
+                            <span className="font-bold text-sky-600 dark:text-sky-400">
+                              {node.podCategory}
+                            </span>
+                            <span className="tabular-nums text-slate-500">{node.latencyMs}ms</span>
+                          </div>
+                          <div className="font-semibold text-slate-900 dark:text-white truncate">
+                            {node.role}
+                          </div>
+                          <div className="font-mono text-[10px] text-slate-500 truncate">
+                            Deps: {node.dependsOn.length ? node.dependsOn.join(', ') : 'root'}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Communication Protocols & Bottleneck Prevention Matrix */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-5 space-y-3">
+              <h4 className="font-display text-sm font-semibold text-slate-900 dark:text-white">
+                Typed Event-Driven Communication Protocols
+              </h4>
+              <div className="space-y-2.5">
+                {blueprint.channels.map((ch) => (
+                  <div
+                    key={ch.channel}
+                    className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3 text-xs space-y-1"
+                  >
+                    <div className="flex items-center justify-between gap-2 font-mono text-[11px]">
+                      <span
+                        className={`font-bold uppercase ${
+                          ch.channel === 'error'
+                            ? 'text-rose-500'
+                            : ch.channel === 'validation'
+                              ? 'text-sky-500'
+                              : ch.channel === 'feedback'
+                                ? 'text-emerald-500'
+                                : 'text-amber-500'
+                        }`}
+                      >
+                        Channel: {ch.channel}
+                      </span>
+                      <span className="text-slate-500 truncate">{ch.topicPattern}</span>
+                    </div>
+                    <div className="font-semibold text-slate-900 dark:text-white">
+                      {ch.producerPod} → {ch.consumerPod}
+                    </div>
+                    <div className="text-slate-600 dark:text-slate-400">{ch.guarantee}</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-5 space-y-3">
+              <h4 className="font-display text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+                <ShieldCheck className="h-4 w-4 text-emerald-500" />
+                Bottleneck Prevention &amp; Convergence Guarantees
+              </h4>
+              <div className="space-y-2.5">
+                {blueprint.bottleneckMitigations.map((guard) => (
+                  <div
+                    key={guard.title}
+                    className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3 text-xs space-y-1"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-slate-900 dark:text-white">{guard.title}</span>
+                      <span className="font-mono text-[11px] text-emerald-600 dark:text-emerald-400 tabular-nums shrink-0">
+                        {guard.metricBound}
+                      </span>
+                    </div>
+                    <div className="text-slate-600 dark:text-slate-400">{guard.mechanism}</div>
                   </div>
                 ))}
               </div>

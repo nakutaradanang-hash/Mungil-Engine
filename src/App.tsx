@@ -25,6 +25,7 @@ import { NotificationsDrawer, OnboardingModal, QuickSearchModal } from './compon
 import { TelemetryExportPanel } from './components/TelemetryExportPanel';
 import { ThreeSandboxViewport } from './components/ThreeSandboxViewport';
 import { qolbuAudio } from './engine/audioSynth';
+import { runBuildAuditorScan } from './engine/buildAuditor';
 import { downloadDataUrl, sanitizeSlug } from './engine/ioUtils';
 import {
   generateTechnicalDocs,
@@ -47,6 +48,7 @@ import {
 import type {
   AudioScaleId,
   BuildRecordItem,
+  CiCdPipelineRunReport,
   CommitItem,
   GameRuntimeConfig,
   LiveTelemetrySnapshot,
@@ -326,6 +328,10 @@ export default function App() {
     meshesMb: 44,
     audioMb: 16,
     runtimeMb: 21.4,
+    vramBudgetMb: 160,
+    vtActiveHighRes: 4,
+    vtEvictedCount: 0,
+    vtTotalTiles: 11,
   });
   const [liveMetrics, setLiveMetrics] = useState<LiveTelemetrySnapshot>({ ...liveMetricsRef.current });
   const [importedAssets, setImportedAssets] = useState<PreBuildAssetInput[]>(() =>
@@ -532,12 +538,31 @@ export default function App() {
     setNotifications((prev) => [
       {
         ...notif,
-        id: `n-${Date.now()}`,
+        id: `n-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         read: false,
       },
       ...prev.slice(0, 19),
     ]);
+  };
+
+  const runAndPushBuildAuditorSummary = (assetsOverride?: PreBuildAssetInput[]) => {
+    const audit = runBuildAuditorScan(
+      project.stateMachine,
+      assetsOverride ?? importedAssets,
+      liveMetrics.drawCalls
+    );
+    pushNotification({
+      channel: 'build',
+      severity: audit.passed
+        ? 'success'
+        : audit.findings.some((f) => f.severity === 'error')
+          ? 'error'
+          : 'warning',
+      title: audit.summaryTitle,
+      body: audit.summaryBody,
+    });
+    return audit;
   };
 
   const handleGenerateFromPrompt = async (promptText: string, customTitle?: string) => {
@@ -777,6 +802,7 @@ export default function App() {
   };
 
   const handleSimulateBuild = async (outcome: 'passed' | 'failed') => {
+    runAndPushBuildAuditorSummary();
     if (outcome === 'passed') {
       const report = validateAssetPipelinePreBuild(importedAssets, liveMetrics.drawCalls);
       if (!report.passed) {
@@ -795,6 +821,7 @@ export default function App() {
   };
 
   const handleRunPreBuildAudit = () => {
+    runAndPushBuildAuditorSummary();
     const report = validateAssetPipelinePreBuild(importedAssets, liveMetrics.drawCalls);
     setPreBuildReport(report);
     if (!report.passed && typeof window !== 'undefined') {
@@ -817,7 +844,7 @@ export default function App() {
     }
   };
 
-  const handleAutoFixAssetsAndBuild = async () => {
+  const optimizeAssetsList = (): PreBuildAssetInput[] => {
     const fixed: PreBuildAssetInput[] = importedAssets.map((a) => ({
       ...a,
       drawCalls: Math.min(a.drawCalls, 4),
@@ -839,7 +866,53 @@ export default function App() {
       ...prev,
       eventBus: [remediationMsg, ...prev.eventBus],
     }));
+    return fixed;
+  };
+
+  const handleAutoFixAssetsAndBuild = async () => {
+    const fixed = optimizeAssetsList();
+    runAndPushBuildAuditorSummary(fixed);
     await executeVerifiedBuildRecord('passed');
+  };
+
+  const handleCiCdComplete = async (report: CiCdPipelineRunReport) => {
+    runAndPushBuildAuditorSummary();
+    setBuilds((prev) => [report.buildRecord, ...prev]);
+    if (report.overallStatus === 'passed') {
+      setPreBuildReport(null);
+      if (report.updatedTechDocsMd) {
+        setProject((prev) => ({ ...prev, techDocsMd: report.updatedTechDocsMd! }));
+      }
+      pushNotification({
+        channel: 'build',
+        severity: 'success',
+        title: `CI/CD ${report.versionTag} Passed (${report.artifacts.length} Artifacts)`,
+        body: `Verified unit tests, asset poly/texel budgets & compiled ${report.buildRecord.targetPlatform}.`,
+      });
+    } else {
+      if (!report.assetReport.passed) {
+        setPreBuildReport(report.assetReport);
+      }
+      pushNotification({
+        channel: 'email',
+        severity: 'error',
+        title: `CI/CD ${report.versionTag} Blocked`,
+        body: report.buildRecord.errorSummary || 'Diagnostic failures logged in CI/CD console.',
+      });
+    }
+
+    if (user && project.dbId) {
+      try {
+        const token = await user.getIdToken();
+        await fetch('/api/db/builds', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ ...report.buildRecord, projectId: project.dbId }),
+        });
+      } catch {
+        // Ignore offline DB log error
+      }
+    }
   };
 
   const handleCloudSync = async () => {
@@ -1217,8 +1290,15 @@ export default function App() {
                 liveMetrics.drawCalls,
                 liveMetrics.memoryMb
               )}
+              importedAssets={importedAssets}
+              onAutoFixAssets={optimizeAssetsList}
+              onCiCdComplete={(report) => void handleCiCdComplete(report)}
               onSimulateBuild={(outcome) => void handleSimulateBuild(outcome)}
               onRunPreBuildAudit={handleRunPreBuildAudit}
+              onRunBuildAuditor={() => {
+                runAndPushBuildAuditorSummary();
+                setNotifOpen(true);
+              }}
               onCreateTicketFromError={(title, detail) => {
                 const ticket: TicketItem = {
                   id: `tk-${Date.now()}`,
@@ -1339,6 +1419,7 @@ export default function App() {
         onMarkAllRead={() =>
           setNotifications((prev) => prev.map((n) => ({ ...n, read: true })))
         }
+        onRunBuildAuditor={() => runAndPushBuildAuditorSummary()}
       />
     </div>
   );

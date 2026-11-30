@@ -6,15 +6,19 @@ import {
   BarChart3,
   CheckCircle2,
   Code2,
+  Cpu,
   Download,
   FileArchive,
   FileDown,
   HardDrive,
   Mail,
+  Monitor,
+  Play,
   Server,
   Share2,
   ShieldAlert,
   Smartphone,
+  Terminal,
   Ticket,
   Trash2,
   Upload,
@@ -25,11 +29,19 @@ import { exportBuildAnalysisPdf } from '../engine/pdfExport';
 import { QOLBU_CONSTANTS, runQolbu8StageAudit } from '../engine/qolbuCore';
 import { runAutomatedLogicTests } from '../engine/stateMachine';
 import { validateAndMigrateImportedProjectJson } from '../engine/storageRecovery';
-import { generateAndroidItelA70BuildPack, generatePlayableHtml5Export } from '../engine/studioPipeline';
+import {
+  generateAndroidItelA70BuildPack,
+  generateDesktopExeBuildPack,
+  generatePlayableHtml5Export,
+  runEngineCiCdPipeline,
+} from '../engine/studioPipeline';
 import type {
   AutomatedTestCaseResult,
   BuildRecordItem,
+  CiCdPipelineRunReport,
+  CiCdTargetPlatform,
   LiveTelemetrySnapshot,
+  PreBuildAssetInput,
   ServerHealthStatus,
   StudioProjectState,
 } from '../engine/types';
@@ -40,8 +52,12 @@ interface TelemetryExportPanelProps {
   liveMetrics: LiveTelemetrySnapshot;
   serverHealth?: ServerHealthStatus | null;
   automationTests?: AutomatedTestCaseResult[];
+  importedAssets?: PreBuildAssetInput[];
+  onAutoFixAssets?: () => PreBuildAssetInput[] | void;
+  onCiCdComplete?: (report: CiCdPipelineRunReport) => void;
   onSimulateBuild: (outcome: 'passed' | 'failed') => void;
   onRunPreBuildAudit?: () => void;
+  onRunBuildAuditor?: () => void;
   onCreateTicketFromError?: (title: string, detail: string) => void;
   onImportProject?: (imported: StudioProjectState) => void;
   onShareFeedback: (msg: string) => void;
@@ -65,8 +81,12 @@ export const TelemetryExportPanel: React.FC<TelemetryExportPanelProps> = ({
   liveMetrics,
   serverHealth,
   automationTests,
+  importedAssets,
+  onAutoFixAssets,
+  onCiCdComplete,
   onSimulateBuild,
   onRunPreBuildAudit,
+  onRunBuildAuditor,
   onCreateTicketFromError,
   onImportProject,
   onShareFeedback,
@@ -77,9 +97,24 @@ export const TelemetryExportPanel: React.FC<TelemetryExportPanelProps> = ({
   const [budgetView, setBudgetView] = useState<'itel_a70' | 'desktop_16gb'>('itel_a70');
   const [simulatedTextureOffsetMb, setSimulatedTextureOffsetMb] = useState(0);
   const [simulatedMeshOffsetMb, setSimulatedMeshOffsetMb] = useState(0);
+  const [ciTargetMode, setCiTargetMode] = useState<CiCdTargetPlatform>('all');
+  const [ciReport, setCiReport] = useState<CiCdPipelineRunReport | null>(null);
 
   const apkPack = useMemo(() => generateAndroidItelA70BuildPack(project.brief), [project.brief]);
+  const exePack = useMemo(
+    () => generateDesktopExeBuildPack(project.brief, project.runtimeConfig),
+    [project.brief, project.runtimeConfig]
+  );
   const qbinPack = useMemo(() => packGameBinaryBundle(project), [project]);
+
+  const activeAssets = useMemo<PreBuildAssetInput[]>(
+    () =>
+      importedAssets ?? [
+        { name: 'basalt_tile_astc.ktx2', kind: 'texture', drawCalls: 1, texelDensityPxPerM: 512, sizeKb: 240 },
+        { name: 'sanctuary_pillars_instanced.glb', kind: 'mesh', drawCalls: 5, texelDensityPxPerM: 384, tris: 4200, sizeKb: 310 },
+      ],
+    [importedAssets]
+  );
 
   const effectiveTexturesMb = Number(Math.max(24, liveMetrics.texturesMb + simulatedTextureOffsetMb).toFixed(1));
   const effectiveMeshesMb = Number(Math.max(12, liveMetrics.meshesMb + simulatedMeshOffsetMb).toFixed(1));
@@ -132,6 +167,24 @@ export const TelemetryExportPanel: React.FC<TelemetryExportPanelProps> = ({
 
   const targetY = 160 - (meta.target / maxVal) * 130;
   const slug = sanitizeSlug(project.brief.title);
+
+  const executeCiCdRun = (assetsOverride?: PreBuildAssetInput[]) => {
+    const versionTag = `v13.0.${builds.length + 1}-ci`;
+    const report = runEngineCiCdPipeline(
+      project,
+      assetsOverride ?? activeAssets,
+      {
+        fps: liveMetrics.fps,
+        cpuMs: liveMetrics.cpuMs,
+        gpuMs: liveMetrics.gpuMs,
+        drawCalls: liveMetrics.drawCalls,
+        memoryMb: effectiveTotalHeapMb,
+      },
+      { targetMode: ciTargetMode, versionTag }
+    );
+    setCiReport(report);
+    onCiCdComplete?.(report);
+  };
 
   return (
     <div className="space-y-6">
@@ -255,6 +308,202 @@ export const TelemetryExportPanel: React.FC<TelemetryExportPanelProps> = ({
           </div>
         </div>
       )}
+
+      {/* Automated Engine CI/CD Pipeline (Code Tests -> Asset Poly/Texel Gate -> APK & Win64 EXE -> Telemetry) */}
+      <div
+        data-testid="cicd-pipeline-panel"
+        className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-5 space-y-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <p className="font-mono text-xs uppercase text-amber-600 dark:text-amber-400">
+              CI/CD Build &amp; Release Pipeline · Unit Tests · Asset Budget · APK &amp; Win64 .EXE
+            </p>
+            <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+              <Terminal className="h-4 w-4 shrink-0 text-amber-500" />
+              Automated Engine CI/CD Orchestrator
+            </h2>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="CI/CD Compilation Target"
+              data-testid="cicd-target-select"
+              value={ciTargetMode}
+              onChange={(e) => setCiTargetMode(e.target.value as CiCdTargetPlatform)}
+              className="h-9 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 text-xs font-medium text-slate-800 dark:text-slate-100"
+            >
+              <option value="all">All Targets (APK + Win64 .EXE)</option>
+              <option value="android_apk">Android APK (Itel A70)</option>
+              <option value="desktop_exe">Windows Desktop (.EXE)</option>
+            </select>
+
+            <button
+              type="button"
+              data-testid="run-cicd-pipeline-btn"
+              onClick={() => executeCiCdRun()}
+              className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg bg-amber-500 px-4 text-xs font-semibold text-slate-950 hover:bg-amber-400"
+            >
+              <Play className="h-3.5 w-3.5" />
+              Run Full CI/CD Pipeline
+            </button>
+          </div>
+        </div>
+
+        {/* 4-Stage Pipeline Cards */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          {(ciReport?.stages ?? [
+            {
+              stageNumber: 1,
+              id: 'code_tests',
+              name: 'Automated Code, FSM & QVM13 Tests',
+              status: 'passed',
+              durationMs: 0,
+              summary: 'Ready: runs physics, anti-exploit, FSM reachability & QVM13 CRC32 checks.',
+              metrics: [`Suites: ${computedTests.length}`, `FSM States: ${project.stateMachine.nodes.length}`],
+            },
+            {
+              stageNumber: 2,
+              id: 'asset_validation',
+              name: 'Asset Poly, Draw-Call & Texel Validator',
+              status: 'passed',
+              durationMs: 0,
+              summary: `Inspects ${activeAssets.length} queued assets against <=35 DC, <=60K tris & 128–1024 px/m.`,
+              metrics: [`Queued Assets: ${activeAssets.length}`, 'Cap: 35 DC / 60K tris'],
+            },
+            {
+              stageNumber: 3,
+              id: 'binary_compile',
+              name: 'Dual-Target APK + Desktop .EXE Compilation',
+              status: 'passed',
+              durationMs: 0,
+              summary: `Compiles ${apkPack.appId} (minSdk 21->35) & ${exePack.exeName} (C++17 Win64).`,
+              metrics: ['APK: Gradle + NDK', `EXE: ${exePack.exeName}`],
+            },
+            {
+              stageNumber: 4,
+              id: 'telemetry_release',
+              name: 'Telemetry Gate, Auto Tech Docs & Release',
+              status: 'passed',
+              durationMs: 0,
+              summary: 'Executes 8-stage Itel A70 audit, updates Tech Docs & logs artifact checksums.',
+              metrics: [`Live: ${liveMetrics.fps} FPS`, `Heap: ${effectiveTotalHeapMb} MB`],
+            },
+          ]).map((stage) => {
+            const isRan = Boolean(ciReport);
+            const statusColor = !isRan
+              ? 'text-slate-500 dark:text-slate-400'
+              : stage.status === 'passed'
+                ? 'text-emerald-600 dark:text-emerald-400'
+                : stage.status === 'failed'
+                  ? 'text-rose-500'
+                  : 'text-amber-500';
+            const borderColor = !isRan
+              ? 'border-slate-200 dark:border-slate-800'
+              : stage.status === 'passed'
+                ? 'border-emerald-500/40'
+                : stage.status === 'failed'
+                  ? 'border-rose-500/60'
+                  : 'border-amber-500/40';
+            return (
+              <div
+                key={stage.id}
+                data-testid={`cicd-stage-${stage.id}`}
+                className={`rounded-xl border ${borderColor} bg-slate-50 dark:bg-slate-950/60 p-3.5 text-xs space-y-1.5`}
+              >
+                <div className="flex items-center justify-between gap-2 font-mono text-[11px]">
+                  <span className="font-bold text-amber-600 dark:text-amber-400">
+                    Stage {stage.stageNumber}
+                  </span>
+                  <span className={`font-bold uppercase tabular-nums ${statusColor}`}>
+                    {isRan ? `${stage.status} · ${stage.durationMs}ms` : 'STANDBY'}
+                  </span>
+                </div>
+                <div className="font-semibold text-slate-900 dark:text-white">{stage.name}</div>
+                <p className="text-slate-600 dark:text-slate-300 leading-snug">{stage.summary}</p>
+                <div className="pt-1 font-mono text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
+                  {stage.metrics.join(' · ')}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* CI/CD Structured Error Logs & Auto-Optimize Action */}
+        {ciReport && ciReport.errorLogs.length > 0 && (
+          <div
+            role="alert"
+            data-testid="cicd-error-logs"
+            className="rounded-xl border border-rose-500/50 bg-rose-500/10 p-4 text-xs space-y-2.5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="font-mono font-bold text-rose-600 dark:text-rose-300 uppercase">
+                CI/CD Pipeline Blocked · {ciReport.errorLogs.length} Error Log(s) in {ciReport.versionTag}
+              </div>
+              {onAutoFixAssets && (
+                <button
+                  type="button"
+                  data-testid="cicd-autofix-rerun-btn"
+                  onClick={() => {
+                    const fixed = onAutoFixAssets();
+                    if (Array.isArray(fixed)) {
+                      executeCiCdRun(fixed);
+                    }
+                  }}
+                  className="inline-flex h-8 items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg bg-amber-500 px-3 text-xs font-semibold text-slate-950 hover:bg-amber-400"
+                >
+                  Auto-Optimize Assets &amp; Re-Run CI/CD
+                </button>
+              )}
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+              {ciReport.errorLogs.map((err, i) => (
+                <div
+                  key={`${err.code}-${i}`}
+                  className="rounded-lg border border-rose-500/30 bg-white/85 dark:bg-slate-950/85 p-2.5 space-y-1"
+                >
+                  <div className="flex items-center justify-between font-mono text-[11px]">
+                    <span className="font-bold text-rose-600 dark:text-rose-400">{err.code}</span>
+                    <span className="text-slate-500">{err.stageId}</span>
+                  </div>
+                  <div className="font-medium text-slate-900 dark:text-white">{err.message}</div>
+                  <div className="text-emerald-700 dark:text-emerald-400">Fix: {err.remediation}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* CI/CD Emitted Release Artifacts */}
+        {ciReport && ciReport.artifacts.length > 0 && (
+          <div
+            data-testid="cicd-artifacts-summary"
+            className="rounded-xl border border-emerald-500/40 bg-emerald-500/8 p-3.5 text-xs space-y-2"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 font-mono">
+              <span className="font-bold text-emerald-700 dark:text-emerald-300">
+                CI/CD PASSED ({ciReport.versionTag}) · {ciReport.artifacts.length} Release Artifacts Verified in {ciReport.totalDurationMs}ms
+              </span>
+              <span className="text-slate-500 dark:text-slate-400 tabular-nums">
+                {ciReport.buildRecord.targetPlatform}
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 font-mono text-[11px]">
+              {ciReport.artifacts.map((art) => (
+                <div
+                  key={art.name}
+                  className="rounded-lg border border-emerald-500/30 bg-white/80 dark:bg-slate-950/70 px-2.5 py-2 space-y-0.5"
+                >
+                  <div className="font-bold text-slate-900 dark:text-white truncate">{art.name}</div>
+                  <div className="text-slate-500 tabular-nums">
+                    {art.target} · {art.sizeLabel} · CRC {art.checksum}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
 
       {/* Interactive 16GB Desktop vs 280MB Itel A70 Memory Budget Visualizer */}
       <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-5 space-y-4">
@@ -400,6 +649,19 @@ export const TelemetryExportPanel: React.FC<TelemetryExportPanelProps> = ({
             </div>
             <div className="text-[11px] text-slate-500">128 Entities · 64 Particles</div>
           </div>
+        </div>
+
+        {/* Zero-GC Virtual Texturing Off-Screen Eviction Strip */}
+        <div
+          data-testid="vt-allocator-summary"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/8 px-3.5 py-2 text-xs"
+        >
+          <span className="font-mono text-emerald-700 dark:text-emerald-300 font-semibold">
+            Zero-GC Virtual Texturing Pool: {liveMetrics.texturesMb} / {liveMetrics.vramBudgetMb ?? 160} MB (&lt; 1024 MB Mobile Ceiling)
+          </span>
+          <span className="font-mono text-[11px] tabular-nums text-slate-600 dark:text-slate-300">
+            Active High-Res Tiles: {liveMetrics.vtActiveHighRes ?? 4}/{liveMetrics.vtTotalTiles ?? 11} · Off-Screen Evictions: {liveMetrics.vtEvictedCount ?? 0}
+          </span>
         </div>
       </div>
 
@@ -553,6 +815,17 @@ export const TelemetryExportPanel: React.FC<TelemetryExportPanelProps> = ({
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              {onRunBuildAuditor && (
+                <button
+                  type="button"
+                  data-testid="run-build-auditor-btn"
+                  onClick={onRunBuildAuditor}
+                  className="inline-flex h-8 items-center gap-1 whitespace-nowrap shrink-0 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 text-xs font-semibold text-sky-700 dark:text-sky-300 hover:bg-sky-500/20"
+                >
+                  <Cpu className="h-3.5 w-3.5" />
+                  BuildAuditor Scan
+                </button>
+              )}
               {onRunPreBuildAudit && (
                 <button
                   type="button"
@@ -735,6 +1008,33 @@ export const TelemetryExportPanel: React.FC<TelemetryExportPanelProps> = ({
             >
               <Code2 className="h-3.5 w-3.5" />
               qolbu_native_vm.cpp
+            </button>
+            <button
+              type="button"
+              data-testid="download-exe-cmake-btn"
+              onClick={() => downloadTextFile(exePack.cmakeListsTxt, 'CMakeLists-Win64.txt', 'text/plain')}
+              className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border border-slate-300 dark:border-slate-700 px-3 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800"
+            >
+              <Monitor className="h-3.5 w-3.5" />
+              Win64 EXE CMake
+            </button>
+            <button
+              type="button"
+              data-testid="download-exe-ps1-btn"
+              onClick={() => downloadTextFile(exePack.buildWin64Ps1, 'build_win64.ps1', 'text/plain')}
+              className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border border-slate-300 dark:border-slate-700 px-3 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800"
+            >
+              <Cpu className="h-3.5 w-3.5" />
+              build_win64.ps1 (.EXE)
+            </button>
+            <button
+              type="button"
+              data-testid="download-ci-yaml-btn"
+              onClick={() => downloadTextFile(exePack.ciWorkflowYaml, 'qolbu-ci-cd.yml', 'text/yaml')}
+              className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 text-xs font-semibold text-amber-700 dark:text-amber-300 hover:bg-amber-500/20"
+            >
+              <Terminal className="h-3.5 w-3.5" />
+              qolbu-ci-cd.yml
             </button>
             <button
               type="button"

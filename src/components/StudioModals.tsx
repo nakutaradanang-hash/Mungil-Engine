@@ -224,6 +224,7 @@ interface NotificationsDrawerProps {
   onClose: () => void;
   notifications: StudioNotification[];
   onMarkAllRead: () => void;
+  onRunBuildAuditor?: () => void;
 }
 
 export const NotificationsDrawer: React.FC<NotificationsDrawerProps> = ({
@@ -231,11 +232,12 @@ export const NotificationsDrawer: React.FC<NotificationsDrawerProps> = ({
   onClose,
   notifications,
   onMarkAllRead,
+  onRunBuildAuditor,
 }) => {
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-slate-950/50">
+    <div data-testid="notifications-drawer" className="fixed inset-0 z-50 flex justify-end bg-slate-950/50">
       <div className="w-full max-w-md h-full border-l border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 flex flex-col justify-between">
         <div className="space-y-4 overflow-y-auto">
           <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
@@ -257,12 +259,15 @@ export const NotificationsDrawer: React.FC<NotificationsDrawerProps> = ({
             {notifications.map((n) => (
               <div
                 key={n.id}
+                data-testid={`notif-item-${n.channel}`}
                 className={`rounded-xl border p-3 text-xs space-y-1 ${
                   n.severity === 'error'
                     ? 'border-rose-500/40 bg-rose-500/10'
-                    : n.severity === 'success'
-                      ? 'border-emerald-500/30 bg-emerald-500/5'
-                      : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60'
+                    : n.severity === 'warning'
+                      ? 'border-amber-500/40 bg-amber-500/10'
+                      : n.severity === 'success'
+                        ? 'border-emerald-500/30 bg-emerald-500/5'
+                        : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60'
                 }`}
               >
                 <div className="flex items-center justify-between font-mono text-[10px] uppercase">
@@ -270,19 +275,31 @@ export const NotificationsDrawer: React.FC<NotificationsDrawerProps> = ({
                   <span className="text-slate-500">{n.timestamp}</span>
                 </div>
                 <div className="font-semibold text-slate-900 dark:text-white">{n.title}</div>
-                <div className="text-slate-600 dark:text-slate-300">{n.body}</div>
+                <div className="text-slate-600 dark:text-slate-300 leading-relaxed">{n.body}</div>
               </div>
             ))}
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={onMarkAllRead}
-          className="mt-4 h-10 w-full rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800"
-        >
-          Mark All Notifications Read
-        </button>
+        <div className="mt-4 space-y-2">
+          {onRunBuildAuditor && (
+            <button
+              type="button"
+              data-testid="drawer-run-build-auditor"
+              onClick={onRunBuildAuditor}
+              className="h-10 w-full rounded-xl bg-amber-500 text-xs font-semibold text-slate-950 hover:bg-amber-400"
+            >
+              Run BuildAuditor Scan (FSM + Assets)
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onMarkAllRead}
+            className="h-10 w-full rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800"
+          >
+            Mark All Notifications Read
+          </button>
+        </div>
       </div>
     </div>
   );

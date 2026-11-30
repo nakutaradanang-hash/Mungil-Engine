@@ -482,3 +482,180 @@ test('Canvas2D fallback engine supports shard pickup, pillar collision, dash par
   assert.equal(fb.status, 'victory');
 });
 
+test('CI/CD pipeline builds Android APK + Win64 EXE cleanly, blocks over-budget assets, and generates Multi-Agent Blueprint DAG', async () => {
+  const {
+    buildMultiAgentArchitectureBlueprint,
+    generateDesktopExeBuildPack,
+    runEngineCiCdPipeline,
+  } = await import('./studioPipeline');
+
+  const project = buildProjectFromPrompt('Cyber Nusantara Sanctuary Runner', 'Garuda Engine');
+
+  // 1. Desktop Win64 EXE CMake/C++/PowerShell + GitHub CI YAML pack
+  const exePack = generateDesktopExeBuildPack(project.brief, project.runtimeConfig);
+  assert.equal(exePack.exeName, 'garuda_engine_win64.exe');
+  assert.ok(exePack.cmakeListsTxt.includes('add_executable(garuda_engine_win64 WIN32'));
+  assert.ok(exePack.desktopMainCpp.includes('step_fixed_frame'));
+  assert.ok(exePack.buildWin64Ps1.includes('cmake --build build-win64'));
+  assert.ok(exePack.ciWorkflowYaml.includes('stage-3-windows-exe'));
+
+  // 2. Clean CI/CD pass (all 4 stages green + APK & Win64 EXE artifacts)
+  const cleanCi = runEngineCiCdPipeline(
+    project,
+    [
+      { name: 'hero_lod0.glb', kind: 'mesh', drawCalls: 4, texelDensityPxPerM: 512, tris: 4200, sizeKb: 380 },
+      { name: 'stone_astc.ktx2', kind: 'texture', drawCalls: 1, texelDensityPxPerM: 512, sizeKb: 220 },
+    ],
+    { fps: 30, cpuMs: 12.1, gpuMs: 9.4, drawCalls: 24, memoryMb: 187.4 },
+    { targetMode: 'all', versionTag: 'v13.0.9-ci' }
+  );
+  assert.equal(cleanCi.overallStatus, 'passed');
+  assert.equal(cleanCi.stages.length, 4);
+  assert.equal(cleanCi.stages.every((s) => s.status === 'passed'), true);
+  assert.equal(cleanCi.errorLogs.length, 0);
+  assert.ok(cleanCi.artifacts.some((a) => a.target === 'Android APK'));
+  assert.ok(cleanCi.artifacts.some((a) => a.target === 'Desktop EXE' && a.name === 'garuda_engine_win64.exe'));
+  assert.ok(cleanCi.updatedTechDocsMd?.includes('v13.0.9-ci'));
+
+  // 3. Over-budget / high-poly asset fails Stage 2 and blocks Stages 3 & 4
+  const blockedCi = runEngineCiCdPipeline(
+    project,
+    [
+      { name: 'bloated_boss.fbx', kind: 'mesh', drawCalls: 22, texelDensityPxPerM: 2048, tris: 92000, sizeKb: 14200 },
+    ],
+    { fps: 30, cpuMs: 12.8, gpuMs: 9.8, drawCalls: 24, memoryMb: 192.0 },
+    { targetMode: 'all', versionTag: 'v13.0.10-ci' }
+  );
+  assert.equal(blockedCi.overallStatus, 'failed');
+  assert.equal(blockedCi.stages[0].status, 'passed');
+  assert.equal(blockedCi.stages[1].status, 'failed');
+  assert.equal(blockedCi.stages[2].status, 'blocked');
+  assert.equal(blockedCi.stages[3].status, 'blocked');
+  assert.equal(blockedCi.artifacts.length, 0);
+  assert.ok(blockedCi.errorLogs.some((e) => e.code === 'ERR_ASSET_POLY' || e.code === 'ERR_SCENE_POLY_BUDGET'));
+
+  // 4. Multi-Agent Architectural Blueprint topological wave consistency
+  const blueprint = buildMultiAgentArchitectureBlueprint(project);
+  assert.equal(blueprint.totalAgents, 18);
+  assert.ok(blueprint.waveCount >= 6);
+  assert.ok(blueprint.parallelCriticalPathMs < blueprint.serialLatencyMs);
+  assert.equal(blueprint.channels.length, 4);
+  assert.ok(blueprint.blueprintMarkdown.includes('Topological DAG Execution Waves'));
+
+  const waveOfAgent = new Map<string, number>();
+  for (const w of blueprint.waves) {
+    for (const n of w.nodes) {
+      waveOfAgent.set(n.id, w.waveIndex);
+    }
+  }
+  for (const w of blueprint.waves) {
+    for (const n of w.nodes) {
+      for (const dep of n.dependsOn) {
+        assert.ok((waveOfAgent.get(dep) ?? 999) < w.waveIndex, `Expected ${dep} in earlier wave than ${n.id}`);
+      }
+    }
+  }
+});
+
+test('ZeroGcVirtualTextureAllocator evicts off-screen high-res textures strictly below 1GB VRAM and protects pinned/visible tiles', async () => {
+  const { VT_ALLOCATOR_CONSTANTS, ZeroGcVirtualTextureAllocator } = await import('./virtualTextureAllocator');
+
+  // Even if caller requests >= 1024 MB, allocator hard-clamps strictly below 1 GB
+  const vt = new ZeroGcVirtualTextureAllocator(2048, 18, 16);
+  assert.ok(vt.getStatsSnapshot().budgetCapMb < VT_ALLOCATOR_CONSTANTS.HARD_VRAM_CAP_1GB_MB);
+
+  // Switch to tight Itel A70 texture budget (160 MB)
+  vt.setBudgetCapMb(VT_ALLOCATOR_CONSTANTS.MOBILE_ITEL_TEX_CAP_MB);
+
+  const pinnedHeroSlot = vt.registerTile(
+    { id: 'hero_shadow_atlas', posX: 0, posZ: 0, radius: 4, highResMb: 20, lowMipMb: 4, pinned: true, activeRefs: 1, startHighRes: true },
+    1000
+  );
+  const frontPillarSlot = vt.registerTile(
+    { id: 'front_sanctuary_tile', posX: 0, posZ: -16, radius: 4, highResMb: 64, lowMipMb: 8, pinned: false, activeRefs: 1, startHighRes: true },
+    1000
+  );
+  const behindTileSlotA = vt.registerTile(
+    { id: 'behind_sector_a', posX: 0, posZ: 18, radius: 3, highResMb: 72, lowMipMb: 6, pinned: false, activeRefs: 0, startHighRes: true },
+    1000
+  );
+  const behindTileSlotB = vt.registerTile(
+    { id: 'behind_sector_b', posX: 16, posZ: 18, radius: 3, highResMb: 72, lowMipMb: 6, pinned: false, activeRefs: 0, startHighRes: true },
+    1000
+  );
+
+  // Camera at origin looking north (-Z): frontPillarSlot is visible, behindTileSlotA/B are off-screen
+  const evictedSlots: number[] = [];
+  const promotedSlots: number[] = [];
+  const stats = vt.stepVisibilityAndEvict(
+    0,
+    0,
+    0,
+    -1,
+    2500,
+    (slotIdx) => evictedSlots.push(slotIdx),
+    (slotIdx) => promotedSlots.push(slotIdx)
+  );
+
+  assert.equal(stats.under1GbCap, true);
+  assert.ok(stats.activeVramMb <= VT_ALLOCATOR_CONSTANTS.MOBILE_ITEL_TEX_CAP_MB);
+  assert.ok(evictedSlots.includes(behindTileSlotA));
+  assert.ok(evictedSlots.includes(behindTileSlotB));
+  assert.equal(vt.getResidentTier(pinnedHeroSlot), 1);
+  assert.equal(vt.getResidentTier(frontPillarSlot), 1);
+  assert.equal(vt.getResidentTier(behindTileSlotA), 0);
+
+  // Turn camera south (+Z) toward behindTileSlotA -> promotes back to high-res if budget allows
+  const turnStats = vt.stepVisibilityAndEvict(0, 0, 0, 1, 4000, undefined, (s) => promotedSlots.push(s));
+  assert.ok(turnStats.activeVramMb <= VT_ALLOCATOR_CONSTANTS.MOBILE_ITEL_TEX_CAP_MB);
+  assert.equal(turnStats.under1GbCap, true);
+  assert.ok(promotedSlots.includes(behindTileSlotA));
+});
+
+test('BuildAuditor scans stateMachine.ts and asset configs for dead code and redundant double constructors', async () => {
+  const { runBuildAuditorScan } = await import('./buildAuditor');
+
+  // 1. Clean FSM + clean deduplicated assets pass cleanly
+  const cleanFsm = createDefaultStateMachine('3D Action');
+  const cleanReport = runBuildAuditorScan(
+    cleanFsm,
+    [
+      { name: 'basalt_tile_astc.ktx2', kind: 'texture', drawCalls: 1, texelDensityPxPerM: 512, sizeKb: 240 },
+      { name: 'sanctuary_pillars_instanced.glb', kind: 'mesh', drawCalls: 5, texelDensityPxPerM: 384, tris: 4200, sizeKb: 310 },
+    ],
+    24
+  );
+  assert.equal(cleanReport.passed, true);
+  assert.equal(cleanReport.deadCodeCount, 0);
+  assert.equal(cleanReport.doubleConstructorCount, 0);
+  assert.ok(cleanReport.summaryTitle.includes('Clean'));
+
+  // 2. Dirty FSM (unreachable state, duplicate scriptHook constructor) + duplicate asset registration
+  const dirtyFsm = createDefaultStateMachine('3D Action');
+  dirtyFsm.nodes.push({
+    id: 'orphan_secret',
+    name: 'Orphan Legacy State',
+    scriptHook: 'onBootAsync()', // Redundant double constructor hook matching 'boot'
+    onEnter: 'Alloc 128 SoA Pool', // Redundant double allocator matching 'boot'
+    onUpdate: 'Idle',
+    x: 600,
+    y: 260,
+  });
+  const dirtyReport = runBuildAuditorScan(
+    dirtyFsm,
+    [
+      { name: 'basalt_tile_astc.ktx2', kind: 'texture', drawCalls: 1, texelDensityPxPerM: 512, sizeKb: 240 },
+      { name: 'basalt_tile_astc.ktx2', kind: 'texture', drawCalls: 1, texelDensityPxPerM: 512, sizeKb: 240 },
+    ],
+    24
+  );
+  assert.equal(dirtyReport.passed, false);
+  assert.ok(dirtyReport.deadCodeCount >= 1);
+  assert.ok(dirtyReport.doubleConstructorCount >= 2);
+  assert.ok(dirtyReport.findings.some((f) => f.category === 'dead_code' && f.symbol.includes('orphan_secret')));
+  assert.ok(dirtyReport.findings.some((f) => f.category === 'double_constructor' && f.symbol === 'onBootAsync()'));
+  assert.ok(dirtyReport.findings.some((f) => f.category === 'double_constructor' && f.symbol === 'basalt_tile_astc.ktx2'));
+});
+
+
+

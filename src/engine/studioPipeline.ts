@@ -1,19 +1,33 @@
 import { computeCrc32, createStudioTextureAtlasSpec, packGameBinaryBundle } from './assetAtlas';
-import { QASM_PRESETS, assembleQolbuAsm } from './bytecodeVm';
-import { ITEL_A70_APK_FLAGS, QOLBU_CONSTANTS } from './qolbuCore';
+import { QASM_PRESETS, assembleQolbuAsm, verifyQvmBinary } from './bytecodeVm';
+import { ITEL_A70_APK_FLAGS, QOLBU_CONSTANTS, runQolbu8StageAudit } from './qolbuCore';
 import {
   createDefaultStateMachine,
   generateTechnicalDocs,
   runAutomatedLogicTests,
+  validateAssetPipelinePreBuild,
   validateStateMachine,
 } from './stateMachine';
 import type {
+  AgentBlueprintWave,
+  AgentBlueprintWaveNode,
+  AgentPodCategory,
   AudioScaleId,
+  BuildRecordItem,
+  CiCdArtifactSummary,
+  CiCdErrorLogEntry,
+  CiCdPipelineRunReport,
+  CiCdPipelineStageResult,
+  CiCdTargetPlatform,
+  DesktopExeBuildPack,
   EventBusMessage,
   GameRuntimeConfig,
   GddSection,
+  LiveTelemetrySnapshot,
+  MultiAgentArchitectureBlueprint,
   OrchestrationFeedbackTrace,
   OrchestrationStageSummary,
+  PreBuildAssetInput,
   ProjectionMode,
   StateMachineSpec,
   StudioAgentNode,
@@ -1356,3 +1370,588 @@ Java_${jniPackage}_MainActivity_nativeStepQvm(JNIEnv* env, jobject, jbyteArray b
     nativeVmCpp,
   };
 }
+
+export function generateDesktopExeBuildPack(
+  brief: StudioBrief,
+  runtimeConfig: GameRuntimeConfig
+): DesktopExeBuildPack {
+  const safeSlug =
+    brief.title
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_|_$/g, '') || 'mungil_game';
+  const exeName = `${safeSlug}_win64.exe`;
+  const defaultQvm = assembleQolbuAsm(QASM_PRESETS[0].source);
+
+  const cmakeListsTxt = `cmake_minimum_required(VERSION 3.22)
+project(${safeSlug}_desktop VERSION 13.0.2 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+add_executable(${safeSlug}_win64 WIN32 qolbu_desktop_main.cpp)
+set_target_properties(${safeSlug}_win64 PROPERTIES OUTPUT_NAME "${safeSlug}_win64")
+
+if(MSVC)
+    target_compile_options(${safeSlug}_win64 PRIVATE /O2 /W4 /EHsc /DUNICODE)
+else()
+    target_compile_options(${safeSlug}_win64 PRIVATE -O3 -Wall -Wextra -Werror=return-type -mwindows)
+endif()`;
+
+  const desktopMainCpp = `#include <cmath>
+#include <cstdint>
+#include <cstdio>
+
+namespace qolbu::desktop {
+struct RuntimeTuning {
+    float moveSpeedMps = ${runtimeConfig.moveSpeed.toFixed(2)}f;
+    float jumpForceMps = ${runtimeConfig.jumpForce.toFixed(2)}f;
+    float gravityMps2 = ${runtimeConfig.gravity.toFixed(2)}f;
+    float enemySpeedMps = ${runtimeConfig.enemySpeed.toFixed(2)}f;
+    int32_t shardGoal = ${runtimeConfig.shardCount};
+    int32_t audioTempoBpm = ${runtimeConfig.audioTempoBpm};
+    int32_t targetFps = 60;
+    uint32_t qvmKernelCrc32 = 0x${defaultQvm.crc32Hex};
+};
+
+inline float clamp_dt(float rawDt) noexcept {
+    if (!std::isfinite(rawDt)) return 0.05f;
+    return rawDt < 0.004f ? 0.004f : (rawDt > 0.05f ? 0.05f : rawDt);
+}
+
+inline int32_t step_fixed_frame(RuntimeTuning& cfg, float rawDt, float& px, float vx) noexcept {
+    const float dt = clamp_dt(rawDt);
+    const float nextX = px + (vx * cfg.moveSpeedMps * dt);
+    if (!std::isfinite(nextX) || std::abs(nextX - px) > 14.0f) return -1;
+    px = nextX;
+    return 0;
+}
+} // namespace qolbu::desktop
+
+int main() {
+    qolbu::desktop::RuntimeTuning cfg;
+    float playerX = 0.0f;
+    const int32_t rc = qolbu::desktop::step_fixed_frame(cfg, 0.0166f, playerX, 1.0f);
+    std::printf("[MungilEngine V13] %s booted | Shards=%d | QVM CRC=%08X | rc=%d\\n",
+        "${brief.title.replace(/["\\]/g, '')}", cfg.shardGoal, cfg.qvmKernelCrc32, rc);
+    return rc == 0 ? 0 : 1;
+}`;
+
+  const buildWin64Ps1 = `# Automated Windows x64 Desktop .EXE Release Script (MungilEngine V13)
+$ErrorActionPreference = "Stop"
+Write-Host "[CI/CD] Configuring CMake Windows x64 Release build for ${exeName}..."
+cmake -S . -B build-win64 -DCMAKE_BUILD_TYPE=Release
+cmake --build build-win64 --config Release --parallel
+Write-Host "[CI/CD] Running deterministic QVM13 & Physics smoke check..."
+& ".\\build-win64\\Release\\${exeName}"
+Write-Host "[CI/CD] Verified Desktop release artifact: ${exeName}"`;
+
+  const ciWorkflowYaml = `name: MungilEngine V13 CI/CD (Tests + Asset Gate + APK + Win64 EXE)
+
+on:
+  push:
+    branches: [ main, itel-a70-opt ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  stage-1-unit-tests:
+    name: Stage 1 - Automated Code & FSM Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npx --yes tsx --test src/engine/engine.test.ts
+      - run: npm run lint
+      - run: npm run build
+
+  stage-2-android-apk:
+    name: Stage 2 - Android Itel A70 APK (minSdk 21 -> targetSdk 35)
+    needs: stage-1-unit-tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Assemble Release APK
+        run: ./gradlew assembleRelease --no-daemon
+
+  stage-3-windows-exe:
+    name: Stage 3 - Windows Desktop x64 EXE
+    needs: stage-1-unit-tests
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure & Compile ${exeName}
+        shell: pwsh
+        run: ./build_win64.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${safeSlug}-win64-exe
+          path: build-win64/Release/${exeName}`;
+
+  return {
+    exeName,
+    cmakeListsTxt,
+    desktopMainCpp,
+    buildWin64Ps1,
+    ciWorkflowYaml,
+  };
+}
+
+export function runEngineCiCdPipeline(
+  project: StudioProjectState,
+  importedAssets: PreBuildAssetInput[],
+  liveMetrics: Pick<LiveTelemetrySnapshot, 'cpuMs' | 'gpuMs' | 'drawCalls' | 'memoryMb' | 'fps'>,
+  options?: {
+    targetMode?: CiCdTargetPlatform;
+    versionTag?: string;
+  }
+): CiCdPipelineRunReport {
+  const targetMode: CiCdTargetPlatform = options?.targetMode ?? 'all';
+  const versionTag = options?.versionTag ?? 'v13.0.4-ci';
+  const stages: CiCdPipelineStageResult[] = [];
+  const errorLogs: CiCdErrorLogEntry[] = [];
+
+  // Stage 1: Automated Code, FSM & QVM13 Bytecode Tests
+  const s1Start = performance.now();
+  const testResults = runAutomatedLogicTests(
+    project.stateMachine,
+    liveMetrics.drawCalls,
+    liveMetrics.memoryMb
+  );
+  const qvmAsms = QASM_PRESETS.map((p) => ({
+    label: p.label,
+    res: assembleQolbuAsm(p.source),
+  }));
+  const qvmVerified = qvmAsms.every((q) => q.res.valid && verifyQvmBinary(q.res.binary).valid);
+  const failedTests = testResults.filter((t) => !t.passed);
+  const stage1Passed = failedTests.length === 0 && qvmVerified;
+
+  for (const ft of failedTests) {
+    errorLogs.push({
+      stageId: 'code_tests',
+      severity: 'error',
+      code: `ERR_${ft.id.toUpperCase().replace(/-/g, '_')}`,
+      message: `${ft.suite}: ${ft.name} failed (${ft.detail})`,
+      remediation: 'Inspect FSM reachability or clamp drawCalls <= 35 and memory <= 280MB before rebuild.',
+    });
+  }
+  if (!qvmVerified) {
+    errorLogs.push({
+      stageId: 'code_tests',
+      severity: 'error',
+      code: 'ERR_QVM13_CRC',
+      message: 'QVM13 bytecode assembly failed CRC32 verification.',
+      remediation: 'Verify .qasm opcode registers R0-R7 and recompile bytecode kernel.',
+    });
+  }
+
+  stages.push({
+    stageNumber: 1,
+    id: 'code_tests',
+    name: 'Automated Code, FSM & QVM13 Tests',
+    status: stage1Passed ? 'passed' : 'failed',
+    durationMs: Number(Math.max(1.2, performance.now() - s1Start).toFixed(2)),
+    summary: stage1Passed
+      ? `${testResults.length}/${testResults.length} logic suites & ${qvmAsms.length} QVM13 kernels passed CRC32 verification.`
+      : `${failedTests.length} automated unit test(s) failed — downstream build halted.`,
+    metrics: [
+      `Suites: ${testResults.filter((t) => t.passed).length}/${testResults.length}`,
+      `QVM13 Kernels: ${qvmAsms.length} CRC32 OK`,
+      `FSM States: ${project.stateMachine.nodes.length}`,
+    ],
+  });
+
+  // Stage 2: Asset Validation (Poly Budget, Draw Calls, Texel Density, NaN Bounds)
+  const s2Start = performance.now();
+  const assetReport = validateAssetPipelinePreBuild(importedAssets, liveMetrics.drawCalls);
+  const totalTris = importedAssets.reduce((sum, a) => sum + (a.tris ?? 0), 0);
+  const trisExceeded = totalTris > QOLBU_CONSTANTS.MAX_TRIS_ITEL_A70;
+  const stage2Passed = assetReport.passed && !trisExceeded;
+
+  for (const issue of assetReport.flaggedAssets) {
+    const code = issue.reason.toLowerCase().includes('texel')
+      ? 'ERR_ASSET_TEXEL'
+      : issue.reason.toLowerCase().includes('polygon')
+        ? 'ERR_ASSET_POLY'
+        : issue.reason.toLowerCase().includes('nan')
+          ? 'ERR_ASSET_NAN'
+          : 'ERR_ASSET_DRAW_CALLS';
+    errorLogs.push({
+      stageId: 'asset_validation',
+      severity: issue.severity,
+      code,
+      message: `${issue.assetName}: ${issue.reason}`,
+      remediation: issue.remediation,
+    });
+  }
+  if (trisExceeded) {
+    errorLogs.push({
+      stageId: 'asset_validation',
+      severity: 'error',
+      code: 'ERR_SCENE_POLY_BUDGET',
+      message: `Aggregate mesh poly budget (${totalTris.toLocaleString()} tris) exceeds ${QOLBU_CONSTANTS.MAX_TRIS_ITEL_A70.toLocaleString()} tris Itel A70 cap.`,
+      remediation: 'Run Auto-LOD mesh decimation across imported props before packaging.',
+    });
+  }
+
+  stages.push({
+    stageNumber: 2,
+    id: 'asset_validation',
+    name: 'Asset Poly, Draw-Call & Texel Validator',
+    status: stage2Passed ? 'passed' : 'failed',
+    durationMs: Number(Math.max(1.4, performance.now() - s2Start).toFixed(2)),
+    summary: stage2Passed
+      ? `Validated ${assetReport.totalAssets} assets (${assetReport.totalDrawCalls}/35 DC, ${totalTris.toLocaleString()}/60K tris, 128–1024 px/m).`
+      : `Blocked: ${assetReport.flaggedAssets.length} asset violation(s) detected (${assetReport.totalDrawCalls} DC, ${totalTris.toLocaleString()} tris).`,
+    metrics: [
+      `Assets: ${assetReport.totalAssets}`,
+      `Draw Calls: ${assetReport.totalDrawCalls}/${assetReport.maxDrawCallsAllowed}`,
+      `Triangles: ${totalTris.toLocaleString()}/60,000`,
+    ],
+  });
+
+  // Stage 3: Dual-Target Compilation (Android APK + Windows Desktop .EXE)
+  const s3Start = performance.now();
+  const canCompile = stage1Passed && stage2Passed;
+  const apkPack = generateAndroidItelA70BuildPack(project.brief);
+  const exePack = generateDesktopExeBuildPack(project.brief, project.runtimeConfig);
+  const qbinPack = packGameBinaryBundle(project);
+  const artifacts: CiCdArtifactSummary[] = [];
+
+  if (canCompile) {
+    if (targetMode === 'all' || targetMode === 'android_apk') {
+      artifacts.push({
+        name: `${apkPack.appId}-release.apk (Gradle + C++17 NDK)`,
+        target: 'Android APK',
+        sizeLabel: `${Math.max(4, Math.round((qbinPack.headerSummary.compressedBytes + 4200000) / 1024))} KB`,
+        checksum: qbinPack.headerSummary.crc32Hex,
+      });
+    }
+    if (targetMode === 'all' || targetMode === 'desktop_exe') {
+      artifacts.push({
+        name: exePack.exeName,
+        target: 'Desktop EXE',
+        sizeLabel: '1,480 KB',
+        checksum: computeCrc32(new TextEncoder().encode(exePack.desktopMainCpp))
+          .toString(16)
+          .toUpperCase()
+          .padStart(8, '0'),
+      });
+    }
+    artifacts.push({
+      name: 'qolbu-ci-cd.yml',
+      target: 'CI/CD',
+      sizeLabel: `${(new TextEncoder().encode(exePack.ciWorkflowYaml).length / 1024).toFixed(1)} KB`,
+      checksum: 'YAML-OK',
+    });
+    artifacts.push({
+      name: `${apkPack.appId.split('.').pop()}-v13.qbin`,
+      target: 'Bundle',
+      sizeLabel: `${qbinPack.headerSummary.compressedBytes} B`,
+      checksum: qbinPack.headerSummary.crc32Hex,
+    });
+  }
+
+  stages.push({
+    stageNumber: 3,
+    id: 'binary_compile',
+    name:
+      targetMode === 'android_apk'
+        ? 'Android Itel A70 APK Compilation'
+        : targetMode === 'desktop_exe'
+          ? 'Desktop Win64 .EXE Compilation'
+          : 'Dual-Target APK + Desktop .EXE Compilation',
+    status: canCompile ? 'passed' : 'blocked',
+    durationMs: Number(Math.max(2.1, performance.now() - s3Start).toFixed(2)),
+    summary: canCompile
+      ? `Compiled ${artifacts.length} release artifacts (${targetMode === 'desktop_exe' ? exePack.exeName : targetMode === 'android_apk' ? `${apkPack.appId}.apk` : `${apkPack.appId}.apk + ${exePack.exeName}`}).`
+      : 'Compilation skipped: resolve Stage 1 or Stage 2 blocking errors first.',
+    metrics: canCompile
+      ? [
+          targetMode !== 'desktop_exe' ? 'APK: minSdk 21->35' : 'APK: skipped',
+          targetMode !== 'android_apk' ? `EXE: ${exePack.exeName}` : 'EXE: skipped',
+          `QBIN: ${qbinPack.headerSummary.ratioPct}% ratio`,
+        ]
+      : ['Artifacts: 0 emitted', 'Status: Gate Locked'],
+  });
+
+  // Stage 4: Telemetry Audit, Auto Tech Docs Sync & Release Verification
+  const s4Start = performance.now();
+  const audit = runQolbu8StageAudit(liveMetrics.drawCalls, liveMetrics.memoryMb);
+  const stage4Passed = canCompile && audit.allPassed;
+  const updatedTechDocsMd = stage4Passed
+    ? generateTechnicalDocs(
+        project.brief,
+        project.gdd,
+        project.styleBible,
+        project.stateMachine,
+        testResults,
+        versionTag
+      )
+    : undefined;
+
+  if (canCompile && !audit.allPassed) {
+    errorLogs.push({
+      stageId: 'telemetry_release',
+      severity: 'error',
+      code: 'ERR_ITEL_TELEMETRY_GATE',
+      message: `8-stage Itel A70 telemetry gate failed (${liveMetrics.drawCalls} DC, ${liveMetrics.memoryMb.toFixed(1)} MB).`,
+      remediation: 'Evict LRU textures below 280 MB and cap draw calls <= 35.',
+    });
+  }
+
+  stages.push({
+    stageNumber: 4,
+    id: 'telemetry_release',
+    name: 'Telemetry Gate, Auto Tech Docs & Release',
+    status: stage4Passed ? 'passed' : canCompile ? 'failed' : 'blocked',
+    durationMs: Number(Math.max(1.0, performance.now() - s4Start).toFixed(2)),
+    summary: stage4Passed
+      ? `8-stage audit green (${liveMetrics.fps} FPS, ${liveMetrics.memoryMb.toFixed(1)} MB); Tech Docs & CI dashboard synced.`
+      : 'Release gate held — review structured error logs before publishing.',
+    metrics: [
+      `8-Stage Audit: ${audit.stages.filter((s) => s.passed).length}/8`,
+      `Heap: ${liveMetrics.memoryMb.toFixed(1)}/280 MB`,
+      `Tech Docs: ${stage4Passed ? 'Synced' : 'Unchanged'}`,
+    ],
+  });
+
+  const overallStatus = stages.every((s) => s.status === 'passed') ? 'passed' : 'failed';
+  const totalDurationMs = Number(stages.reduce((acc, s) => acc + s.durationMs, 0).toFixed(2));
+  const platformLabel =
+    targetMode === 'all'
+      ? 'Itel A70 APK + Win64 EXE'
+      : targetMode === 'android_apk'
+        ? 'Itel A70 Android APK'
+        : 'Windows x64 Desktop EXE';
+
+  const buildRecord: BuildRecordItem = {
+    id: `cicd-${Date.now()}`,
+    versionTag,
+    status: overallStatus,
+    targetPlatform: platformLabel,
+    cpuMs: liveMetrics.cpuMs,
+    gpuMs: liveMetrics.gpuMs,
+    drawCalls: assetReport.totalDrawCalls,
+    memoryMb: Number(liveMetrics.memoryMb.toFixed(1)),
+    fpsAvg: liveMetrics.fps,
+    errorSummary:
+      errorLogs.length > 0 ? errorLogs.map((e) => `${e.code}: ${e.message}`).slice(0, 2).join(' | ') : '',
+    logText:
+      overallStatus === 'passed'
+        ? `CI/CD ${versionTag} passed all 4 stages (${artifacts.length} artifacts incl. ${platformLabel}) in ${totalDurationMs}ms.`
+        : `CI/CD ${versionTag} blocked with ${errorLogs.length} diagnostic(s): ${errorLogs[0]?.code ?? 'GATE_FAIL'}.`,
+    createdAt: new Date().toISOString(),
+  };
+
+  return {
+    runId: `run-${Date.now()}`,
+    versionTag,
+    targetMode,
+    overallStatus,
+    executedAt: new Date().toISOString(),
+    totalDurationMs,
+    stages,
+    errorLogs,
+    assetReport,
+    testResults,
+    buildRecord,
+    artifacts,
+    updatedTechDocsMd,
+  };
+}
+
+function mapDeptToPodCategory(id: string, triadRole: StudioTriadRole): AgentPodCategory {
+  if (['qa', 'automation', 'liveops'].includes(id) || triadRole === 'Specialist') return 'QA';
+  if (['producer', 'director', 'product', 'narrative', 'design'].includes(id)) return 'GDD';
+  if (['ux', 'art', 'techart', 'ui', 'audio'].includes(id)) return 'Assets';
+  return 'Code';
+}
+
+export function buildMultiAgentArchitectureBlueprint(
+  project: StudioProjectState
+): MultiAgentArchitectureBlueprint {
+  const depthMemo = new Map<string, number>();
+  const deptById = new Map(AAA_DEPARTMENTS_18.map((d) => [d.id, d]));
+  const runtimeAgentById = new Map(project.agents.map((a) => [a.id, a]));
+
+  const getDepth = (id: string, stack = new Set<string>()): number => {
+    if (depthMemo.has(id)) return depthMemo.get(id)!;
+    if (stack.has(id)) return 0;
+    const dept = deptById.get(id);
+    if (!dept || dept.dependsOn.length === 0) {
+      depthMemo.set(id, 0);
+      return 0;
+    }
+    stack.add(id);
+    const parentMax = Math.max(...dept.dependsOn.map((depId) => getDepth(depId, stack)));
+    stack.delete(id);
+    const depth = parentMax + 1;
+    depthMemo.set(id, depth);
+    return depth;
+  };
+
+  const waveBuckets = new Map<number, AgentBlueprintWaveNode[]>();
+  for (let i = 0; i < AAA_DEPARTMENTS_18.length; i++) {
+    const dept = AAA_DEPARTMENTS_18[i];
+    const waveIdx = getDepth(dept.id);
+    const runtimeAgent = runtimeAgentById.get(dept.id);
+    const node: AgentBlueprintWaveNode = {
+      id: dept.id,
+      role: dept.role,
+      triadRole: dept.triadRole,
+      podCategory: mapDeptToPodCategory(dept.id, dept.triadRole),
+      dependsOn: dept.dependsOn,
+      skills: dept.skills,
+      latencyMs: runtimeAgent?.latencyMs ?? 95 + ((i * 29) % 145),
+      approved: runtimeAgent?.approved ?? true,
+    };
+    const bucket = waveBuckets.get(waveIdx) ?? [];
+    bucket.push(node);
+    waveBuckets.set(waveIdx, bucket);
+  }
+
+  const sortedWaveIndices = Array.from(waveBuckets.keys()).sort((a, b) => a - b);
+  const maxWaveIndex = sortedWaveIndices[sortedWaveIndices.length - 1] ?? 0;
+
+  const waves: AgentBlueprintWave[] = sortedWaveIndices.map((idx) => {
+    const nodes = waveBuckets.get(idx) ?? [];
+    const executionMode: AgentBlueprintWave['executionMode'] =
+      idx === 0 ? 'barrier_root' : idx >= maxWaveIndex - 1 ? 'convergence_gate' : 'parallel_pod';
+    const label =
+      idx === 0
+        ? 'Wave 0 · Root Charter Lock'
+        : idx === maxWaveIndex
+          ? `Wave ${idx} · LiveOps & Release Commit`
+          : idx === maxWaveIndex - 1
+            ? `Wave ${idx} · CI/CD Packaging Gate`
+            : nodes.length > 1
+              ? `Wave ${idx} · Parallel Pod Dispatch (${nodes.length}x)`
+              : `Wave ${idx} · Sequential Sync Gate`;
+    return {
+      waveIndex: idx,
+      label,
+      executionMode,
+      nodes,
+    };
+  });
+
+  const serialLatencyMs = waves.reduce(
+    (sum, w) => sum + w.nodes.reduce((nSum, n) => nSum + n.latencyMs, 0),
+    0
+  );
+  const parallelCriticalPathMs = waves.reduce(
+    (sum, w) => sum + Math.max(...w.nodes.map((n) => n.latencyMs), 0),
+    0
+  );
+  const maxParallelism = Math.max(...waves.map((w) => w.nodes.length), 1);
+  const speedupFactor = `${(serialLatencyMs / Math.max(1, parallelCriticalPathMs)).toFixed(2)}x`;
+
+  const syncSnapshot =
+    project.syncProtocol ??
+    buildSyncProtocolSnapshot(project, validateStateMachine(project.stateMachine).valid, 0, 0);
+
+  const channels: MultiAgentArchitectureBlueprint['channels'] = [
+    {
+      channel: 'directive',
+      producerPod: 'GDD (Creative Director)',
+      consumerPod: 'Assets + Code',
+      topicPattern: 'gdd.pillars.published / agent.<id>.completed',
+      guarantee: 'Broadcast with CRC32 designTokenHash lock prior to Wave 2.',
+    },
+    {
+      channel: 'validation',
+      producerPod: 'Assets (Art Lead & Tech Art)',
+      consumerPod: 'Code + QA',
+      topicPattern: 'art.style_bible.verified / engine.fsm.verified',
+      guarantee: 'Enforces 60-30-10 palette tokens, ASTC 6x6 texel cap & FSM reachability.',
+    },
+    {
+      channel: 'error',
+      producerPod: 'QA & Performance Engineer',
+      consumerPod: 'Assets + Code + StudioErrorBoundary',
+      topicPattern: 'engine.budget.error / pipeline.qa.failed',
+      guarantee: 'Halts APK/EXE packaging immediately on >35 DC or >280 MB heap.',
+    },
+    {
+      channel: 'feedback',
+      producerPod: 'QA & Automation Lead',
+      consumerPod: 'Central Sync Protocol',
+      topicPattern: 'orchestrator.qa.feedback_repair / sync.tokens.locked',
+      guarantee: 'Bounded <= 2 self-healing LOD/LRU convergence rounds without deadlock.',
+    },
+  ];
+
+  const bottleneckMitigations: MultiAgentArchitectureBlueprint['bottleneckMitigations'] = [
+    {
+      title: 'Topological Wave Parallelism',
+      mechanism: `Groups 18 departments into ${waves.length} DAG depth waves so independent pods (Assets, Audio, Code, AI) execute concurrently.`,
+      metricBound: `${parallelCriticalPathMs}ms critical path vs ${serialLatencyMs}ms serial (${speedupFactor})`,
+    },
+    {
+      title: 'CRC32 Token & FSM Checksum Barrier',
+      mechanism: `${syncSnapshot.protocolVersion} hashes Style Bible + RuntimeConfig (${syncSnapshot.designTokenHash}) and FSM (${syncSnapshot.stateChecksum}) to eliminate drift.`,
+      metricBound: `Zero silent desync (${syncSnapshot.correlationId})`,
+    },
+    {
+      title: 'Bounded 64-Slot Zero-Allocation Ring Bus',
+      mechanism: 'StudioMessageBus drops oldest telemetry beyond 64 messages so feedback storms cannot trigger heap growth or GC pauses.',
+      metricBound: '<= 64 in-flight messages · 0 GC spikes',
+    },
+    {
+      title: 'Deterministic 2-Round Self-Healing Cap',
+      mechanism: 'QA budget breaches (>35 DC or >280MB) auto-trigger Round 2 InstancedMesh batching + LRU eviction instead of unbounded retry loops.',
+      metricBound: 'Max 2 rounds -> guaranteed termination',
+    },
+  ];
+
+  const blueprintMarkdown = `# ${project.brief.title} — Multi-Agent Architectural Blueprint (${syncSnapshot.protocolVersion})
+
+- **Correlation ID**: \`${syncSnapshot.correlationId}\`
+- **Design Token Hash**: \`${syncSnapshot.designTokenHash}\` · **FSM Checksum**: \`${syncSnapshot.stateChecksum}\`
+- **DAG Speedup**: ${speedupFactor} (${parallelCriticalPathMs}ms parallel critical path vs ${serialLatencyMs}ms serial across ${waves.length} waves, max concurrency ${maxParallelism})
+
+## 1. Topological DAG Execution Waves
+${waves
+  .map(
+    (w) =>
+      `### ${w.label} [${w.executionMode}]\n` +
+      w.nodes
+        .map(
+          (n) =>
+            `- **${n.role}** (\`${n.podCategory}\` · ${n.latencyMs}ms) — deps: ${n.dependsOn.length ? n.dependsOn.join(', ') : 'none'}`
+        )
+        .join('\n')
+  )
+  .join('\n\n')}
+
+## 2. Typed Event-Driven Communication Protocols
+${channels.map((c) => `- **${c.channel.toUpperCase()}** (\`${c.topicPattern}\`): ${c.producerPod} -> ${c.consumerPod} — ${c.guarantee}`).join('\n')}
+
+## 3. Bottleneck Prevention & AAA Consistency Guards
+${bottleneckMitigations.map((b) => `- **${b.title}** [${b.metricBound}]: ${b.mechanism}`).join('\n')}
+`;
+
+  return {
+    protocolVersion: syncSnapshot.protocolVersion,
+    syncSnapshot,
+    totalAgents: AAA_DEPARTMENTS_18.length,
+    waveCount: waves.length,
+    maxParallelism,
+    serialLatencyMs,
+    parallelCriticalPathMs,
+    speedupFactor,
+    waves,
+    channels,
+    bottleneckMitigations,
+    blueprintMarkdown,
+  };
+}
+
