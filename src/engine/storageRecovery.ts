@@ -1,4 +1,5 @@
 import { computeCrc32 } from './assetAtlas';
+import { quarantineImportJson, scanUnsafePayloadPatterns } from './ioUtils';
 import { buildProjectFromPrompt, runAll18AgentsPipeline, synthesizeRuntimeConfig } from './studioPipeline';
 import type {
   BuildRecordItem,
@@ -187,21 +188,28 @@ export function validateAndMigrateImportedProjectJson(rawText: string): JsonImpo
   if (!rawText || typeof rawText !== 'string') {
     return { ok: false, project: null, error: 'Empty project file.' };
   }
-  if (rawText.length > MAX_IMPORT_JSON_BYTES) {
-    return { ok: false, project: null, error: 'Project JSON exceeds 2 MB safety limit.' };
+  const quarantine = quarantineImportJson<Record<string, unknown>>(rawText, {
+    maxBytes: 512 * 1024,
+    maxDepth: 9,
+  });
+  if (!quarantine.ok || !quarantine.data) {
+    return {
+      ok: false,
+      project: null,
+      error: quarantine.error || 'Malformed or unsafe JSON blocked by Security Quarantine.',
+    };
   }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(rawText);
-  } catch {
-    return { ok: false, project: null, error: 'Malformed JSON syntax in imported project file.' };
-  }
+  const parsed = quarantine.data;
 
   // Unwrap v2 workspace envelope if user imports a saved snapshot directly
   const candidate =
-    parsed && typeof parsed === 'object' && 'payload' in parsed && (parsed as VersionedWorkspaceEnvelope).payload?.project
-      ? (parsed as VersionedWorkspaceEnvelope).payload.project
+    parsed && typeof parsed === 'object' && 'payload' in parsed && (parsed as unknown as VersionedWorkspaceEnvelope).payload?.project
+      ? (parsed as unknown as VersionedWorkspaceEnvelope).payload.project
       : parsed;
+
+  if (scanUnsafePayloadPatterns(candidate).length > 0) {
+    return { ok: false, project: null, error: 'Security Quarantine blocked unsafe payload keys or scripts.' };
+  }
 
   const sanitized = sanitizeProjectState(candidate);
   if (!sanitized) {

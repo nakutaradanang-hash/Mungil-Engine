@@ -19,13 +19,37 @@ import {
   stepStateMachine,
   validateStateMachine,
 } from './stateMachine';
+import { auditBinarySizeOptimization } from './assetAtlas';
+import { computeArenaTopologyCoords } from './gameplayKernel';
+import { GITHUB_33_GROUPS, GITHUB_33_KEYWORDS, search33KeywordsCatalog } from './github33Catalog';
+import {
+  MasterOrchestrationController,
+  runMasterOrchestrationController,
+} from './masterOrchestrator';
+import {
+  MULTI_DOMAIN_REFERENCE_LIBRARY,
+  REFERENCE_DOMAIN_TABS,
+  searchReferenceLibrary,
+} from './referenceLibrary';
+import {
+  getLocalAiSelfLearningState,
+  recordLocalAiArmOutcome,
+  resetLocalAiSelfLearningState,
+  runLocalAiSelfLearningCycle,
+  selectVariationArmThompsonUcb,
+  synthesizeLocalFreeTierAi,
+} from './localAiEngine';
+import { buildMobilePerformancePdfModel } from './pdfExport';
 import {
   AAA_DEPARTMENTS_18,
   buildProjectFromPrompt,
   generateAndroidItelA70BuildPack,
+  generateDesktopExeBuildPack,
+  generatePlayableHtml5Export,
   generateProcedural3DMeshExport,
+  runEngineCiCdPipeline,
+  runMultiAgentTaskQueuePipeline,
 } from './studioPipeline';
-import { GITHUB_33_GROUPS, GITHUB_33_KEYWORDS, search33KeywordsCatalog } from './github33Catalog';
 
 test('Qolbu v13.0 enforces 9 Larangan Mutlak, 12 Layers, SoA ECS, and passes 8-stage Itel A70 audit', () => {
   assert.equal(QOLBU_12_LAYERS.length, 12);
@@ -497,7 +521,8 @@ test('CI/CD pipeline builds Android APK + Win64 EXE cleanly, blocks over-budget 
   assert.ok(exePack.cmakeListsTxt.includes('add_executable(garuda_engine_win64 WIN32'));
   assert.ok(exePack.desktopMainCpp.includes('step_fixed_frame'));
   assert.ok(exePack.buildWin64Ps1.includes('cmake --build build-win64'));
-  assert.ok(exePack.ciWorkflowYaml.includes('stage-3-windows-exe'));
+  assert.ok(exePack.ciWorkflowYaml.includes('stage-3-android-apk'));
+  assert.ok(exePack.ciWorkflowYaml.includes('stage-4-windows-exe'));
 
   // 2. Clean CI/CD pass (all 4 stages green + APK & Win64 EXE artifacts)
   const cleanCi = runEngineCiCdPipeline(
@@ -655,6 +680,930 @@ test('BuildAuditor scans stateMachine.ts and asset configs for dead code and red
   assert.ok(dirtyReport.findings.some((f) => f.category === 'dead_code' && f.symbol.includes('orphan_secret')));
   assert.ok(dirtyReport.findings.some((f) => f.category === 'double_constructor' && f.symbol === 'onBootAsync()'));
   assert.ok(dirtyReport.findings.some((f) => f.category === 'double_constructor' && f.symbol === 'basalt_tile_astc.ktx2'));
+});
+
+test('Pixel Sprite Engine v6 parses Indonesian/English prompts, renders transparent RGBA with catchlights, and packs 512x512 atlas', async () => {
+  const {
+    generateSpriteAtlas512,
+    parsePromptToDrawingBrief,
+    renderPixelSpriteBuffer,
+    validateAndRepairSpriteSpec,
+  } = await import('./pixelSpriteEngine');
+
+  const prompt =
+    'gadis 17 tahun, wajah oval, mata coklat besar dengan bulu mata, rambut hitam panjang berponytail, senyum ramah, baju merah dengan lipatan kain, pose berdiri, pixel art 128';
+  const brief = parsePromptToDrawingBrief(prompt);
+  assert.equal(brief.ageYears, 17);
+  assert.equal(brief.gender, 'female');
+  assert.equal(brief.faceShape, 'oval');
+  assert.equal(brief.expression, 'friendly_smile');
+  assert.equal(brief.hairStyle, 'ponytail');
+  assert.equal(brief.hasEyelashes, true);
+  assert.equal(brief.canvasSize, 128);
+
+  const { surface, construction } = renderPixelSpriteBuffer(brief);
+  // Corner background pixels must remain strictly transparent (alpha === 0)
+  assert.equal(surface.getAlpha(0, 0), 0);
+  assert.equal(surface.getAlpha(surface.width - 1, 0), 0);
+  assert.equal(surface.getAlpha(0, surface.height - 1), 0);
+
+  const validation = validateAndRepairSpriteSpec(brief, construction, surface);
+  assert.equal(validation.passed, true);
+  assert.equal(validation.hasEyesNoseMouth, true);
+  assert.equal(validation.hasIrisPupilCatchlight, true);
+  assert.equal(validation.hasHairStrandsAndFlyaways, true);
+  assert.equal(validation.hasCleanOutline, true);
+  assert.equal(validation.hasTransparentBackground, true);
+
+  // Underspecified prompt fills artistic defaults cleanly via compromises
+  const minimalBrief = parsePromptToDrawingBrief('hero');
+  assert.ok(minimalBrief.compromises.length >= 3);
+
+  // 512x512 sprite sheet packs 9 frames (2f Idle, 4f Walk, 3f Attack) + JSON metadata
+  const atlas = generateSpriteAtlas512(prompt, { lodSize: 128 });
+  assert.equal(atlas.atlasSize, 512);
+  assert.equal(atlas.frames.length, 9);
+  const parsedMeta = JSON.parse(atlas.atlasMetadataJson) as { frames: unknown[]; atlasSize: number };
+  assert.equal(parsedMeta.atlasSize, 512);
+  assert.equal(parsedMeta.frames.length, 9);
+});
+
+test('AI PBR Asset Pipeline generates Text-to-3D/Texture/Animation, blocks unoptimized defects, and Auto-Repairs to compliance', async () => {
+  const {
+    autoRepairPbrAssetPackage,
+    generateTextTo3DAsset,
+    generateTextToAnimationAsset,
+    generateTextToTextureAsset,
+  } = await import('./assetGeneratorPipeline');
+
+  const clean3d = generateTextTo3DAsset('Sanctuary Basalt Pillar');
+  assert.equal(clean3d.validation.passed, true);
+  assert.ok(clean3d.polyCount <= 15000);
+  assert.equal(clean3d.validation.uvOverlapCount, 0);
+  assert.equal(clean3d.validation.uvOutOfBoundsCount, 0);
+
+  const cleanTex = generateTextToTextureAsset('Mossy Temple Stone');
+  assert.equal(cleanTex.validation.passed, true);
+  assert.ok(cleanTex.texelDensityPxPerM >= 128 && cleanTex.texelDensityPxPerM <= 1024);
+
+  const cleanAnim = generateTextToAnimationAsset('Agile Hero Dash Parry');
+  assert.equal(cleanAnim.validation.passed, true);
+  assert.ok(cleanAnim.boneCount <= QOLBU_CONSTANTS.MAX_BONES);
+  assert.equal(cleanAnim.animationClips.length, 3);
+
+  // Unoptimized Text-to-3D fails poly, texel & UV overlap/OOB checks
+  const bad3d = generateTextTo3DAsset('Unoptimized Boss Statue', { simulateUnoptimized: true });
+  assert.equal(bad3d.validation.passed, false);
+  assert.ok(bad3d.validation.issues.length >= 3);
+  assert.ok(bad3d.validation.uvOverlapCount > 0 || bad3d.validation.uvOutOfBoundsCount > 0);
+
+  const repaired3d = autoRepairPbrAssetPackage(bad3d);
+  assert.equal(repaired3d.validation.passed, true);
+  assert.equal(repaired3d.validation.uvOverlapCount, 0);
+  assert.equal(repaired3d.validation.uvOutOfBoundsCount, 0);
+  assert.ok(repaired3d.polyCount <= 15000);
+
+  // Unoptimized Text-to-Animation fails bone > 42 & poly > 15k, then auto-repairs
+  const badAnim = generateTextToAnimationAsset('Heavy Cape Rig', { simulateUnoptimized: true });
+  assert.equal(badAnim.validation.passed, false);
+  const repairedAnim = autoRepairPbrAssetPackage(badAnim);
+  assert.equal(repairedAnim.validation.passed, true);
+  assert.ok(repairedAnim.boneCount <= QOLBU_CONSTANTS.MAX_BONES);
+});
+
+test('Unified Orchestration State Machine, 12-Layer Dispatch, 12 Ecosystem Connectors, Local AI, and 300MB Hard Cap operate cleanly', async () => {
+  const {
+    MUNGIL_ECOSYSTEM_CONNECTORS,
+    buildConnectorSyncPayload,
+    dispatch12LayerOrchestration,
+    runUnifiedOrchestrationStateMachine,
+    synthesizeLocalFreeTierAi,
+  } = await import('./localAiEngine');
+  const { generateTextTo3DAsset } = await import('./assetGeneratorPipeline');
+
+  assert.equal(QOLBU_CONSTANTS.HARD_MEMORY_LIMIT_MB, 300);
+  assert.equal(QOLBU_CONSTANTS.MEMORY_BUDGET_MB, 280);
+
+  const project = buildProjectFromPrompt('Nusantara Obsidian Sanctuary 3D Action');
+  assert.ok(project.unifiedOrchestration);
+  assert.equal(project.unifiedOrchestration.currentPhase, 'build_verified');
+  assert.deepEqual(project.unifiedOrchestration.completedPhases, [
+    'gdd_generation',
+    'asset_pipeline',
+    'code_execution',
+    'build_verified',
+  ]);
+  assert.ok(project.layerDispatch);
+  assert.equal(project.layerDispatch.dispatchedCount, 12);
+  assert.equal(project.layerDispatch.validatedCount, 12);
+
+  // Inject an unoptimized asset + over-budget telemetry -> state machine feedback loop auto-heals & still reaches build_verified
+  const badAsset = generateTextTo3DAsset('Heavy Gate Mesh', { simulateUnoptimized: true });
+  const healedRun = runUnifiedOrchestrationStateMachine(project, {
+    generatedPbrAssets: [badAsset],
+    liveDrawCalls: 46,
+    liveMemoryMb: 325,
+  });
+  assert.equal(healedRun.orchestrationState.converged, true);
+  assert.equal(healedRun.orchestrationState.currentPhase, 'build_verified');
+  assert.ok(healedRun.orchestrationState.phases[1].autoHealedNotes.length >= 1);
+  assert.ok(healedRun.orchestrationState.phases[2].autoHealedNotes.length >= 1);
+
+  const layerReport = dispatch12LayerOrchestration(project, 24, 190);
+  assert.equal(layerReport.allLayersValidated, true);
+
+  // All 12 @ ecosystem connectors present and build valid JSON payloads
+  assert.equal(MUNGIL_ECOSYSTEM_CONNECTORS.length, 12);
+  const handles = MUNGIL_ECOSYSTEM_CONNECTORS.map((c) => c.handle);
+  assert.ok(handles.includes('@Figma'));
+  assert.ok(handles.includes('@InstaPlay Game Studio Ultimate'));
+  assert.ok(handles.includes('@AI Image Generator by RunComfy'));
+  assert.ok(handles.includes('@AI Video and Image by AIRP'));
+
+  const payload = buildConnectorSyncPayload('figma', project);
+  const parsed = JSON.parse(payload.payloadJson) as { plugin: string; connector: string };
+  assert.equal(parsed.plugin, 'mungil-engine-unified-bridge-v13');
+  assert.equal(parsed.connector, '@Figma');
+
+  const localAi = synthesizeLocalFreeTierAi('gadis 17 tahun wajah oval baju merah');
+  assert.equal(localAi.freeTierZeroKey, true);
+  assert.equal(localAi.category, 'human_character');
+  assert.equal(localAi.recommendedSettings.memoryHardCapMb, 300);
+});
+
+test('8-Layer Photorealistic Stack solves Nanite LOD, Lumen Color Bleed, Rayleigh Atmosphere, Megascans Height, and 5 Reference Games', async () => {
+  const {
+    ENGINE_PHOTOREALISM_BENCHMARKS,
+    METAHUMAN_SHADER_MODES,
+    PHOTOREALISTIC_8_LAYERS,
+    PHOTOREALISTIC_CAMERA_SHADER,
+    REFERENCE_GAME_SHOWCASES,
+    applyReferenceGamePreset,
+    buildPhotorealisticPresetConfig,
+    computeAtmosphereState,
+    computeNaniteClusterLod,
+    createDefaultPhotorealisticSettings,
+    sampleMegascansStoneHeight,
+    stepLumenIrradianceAndColorBleed,
+  } = await import('./photorealisticStack');
+
+  assert.equal(PHOTOREALISTIC_8_LAYERS.length, 8);
+  assert.equal(ENGINE_PHOTOREALISM_BENCHMARKS.length, 6);
+  assert.equal(REFERENCE_GAME_SHOWCASES.length, 5);
+  assert.equal(METAHUMAN_SHADER_MODES.length, 3);
+  assert.ok(PHOTOREALISTIC_CAMERA_SHADER.fragmentShader.includes('uChromaticAberration'));
+
+  const ecoDefaults = createDefaultPhotorealisticSettings('itel_a70_eco');
+  assert.equal(ecoDefaults.engineProfile, 'itel_a70_eco');
+  assert.equal(ecoDefaults.hdrBloomStrength, 0);
+
+  const blackspace = buildPhotorealisticPresetConfig('blackspace_path_trace', ecoDefaults);
+  assert.equal(blackspace.engineProfile, 'blackspace_path_trace');
+  assert.ok(blackspace.pathTraceColorBleed >= 1.2);
+
+  const crimson = applyReferenceGamePreset('crimson_desert', ecoDefaults);
+  assert.equal(crimson.referenceGame, 'crimson_desert');
+  assert.equal(crimson.engineProfile, 'blackspace_path_trace');
+  assert.ok(crimson.volumetricGodRays >= 0.9);
+
+  // Zero-GC Nanite LOD calculation
+  const lodScratch = {
+    virtualizedTriangles: 0,
+    renderedTriangles: 0,
+    activeClusters: 0,
+    culledClusters: 0,
+    projectedErrorPx: 0,
+    lodTier: 'LOD0_MICROPOLY' as const,
+  };
+  const closeRef = computeNaniteClusterLod(3.5, 720, 56, 1.4, 5200, lodScratch);
+  assert.equal(closeRef, lodScratch);
+  assert.equal(lodScratch.lodTier, 'LOD0_MICROPOLY');
+  assert.ok(lodScratch.virtualizedTriangles > 1_000_000);
+
+  computeNaniteClusterLod(8, 720, 56, 1.4, 5200, lodScratch);
+  assert.equal(lodScratch.lodTier, 'LOD1_CLUSTER');
+
+  computeNaniteClusterLod(45, 720, 56, 5.5, 5200, lodScratch);
+  assert.equal(lodScratch.lodTier, 'LOD2_PROXY');
+
+  // Zero-GC Lumen GI + Color Bleeding (crimson near hero -> emerald near unlocked gate)
+  const lumenOut = {
+    bounceR: 0,
+    bounceG: 0,
+    bounceB: 0,
+    bleedR: 0,
+    bleedG: 0,
+    bleedB: 0,
+    sunLum: 1,
+    targetExposure: 1,
+  };
+  stepLumenIrradianceAndColorBleed(0, 8, false, crimson, 1.1, 0.033, lumenOut);
+  assert.ok(lumenOut.bleedR > lumenOut.bleedG);
+
+  stepLumenIrradianceAndColorBleed(0, -11.5, true, crimson, 1.1, 0.033, lumenOut);
+  assert.ok(lumenOut.bleedG > lumenOut.bleedR);
+
+  // Rayleigh/Mie atmosphere shifts warmer at golden hour than high noon
+  const goldenHour = computeAtmosphereState(10, 45, '#0f172a');
+  const highNoon = computeAtmosphereState(62, 45, '#0f172a');
+  assert.ok((goldenHour.sunColorHex & 0xff) < (highNoon.sunColorHex & 0xff));
+
+  // Megascans procedural stone height stays normalized [0..1]
+  for (let i = 0; i < 64; i += 7) {
+    const h = sampleMegascansStoneHeight(i * 3, i * 5, 256, 1.2);
+    assert.ok(h >= 0 && h <= 1);
+  }
+});
+
+test('Multi-Agent Handoff State Machine enforces GDD->Asset->Code protocol envelopes and blocks unverified builds', async () => {
+  const {
+    buildProjectFromPrompt,
+    generateCleanGameTitleFromPrompt,
+    runEngineCiCdPipeline,
+    runMultiAgentHandoffOrchestration,
+    sanitizeRuntimeConfigPatch,
+  } = await import('./studioPipeline');
+
+  // 1. Clean Indonesian + English prompt synthesis strips filler verbs & tailors genre/loop/sprite
+  const racingTitle = generateCleanGameTitleFromPrompt(
+    'buatkan game balap cyber neon di jakarta dengan 7 shard',
+    '3D Arcade Racing'
+  );
+  assert.equal(racingTitle.toLowerCase().startsWith('buat'), false);
+  assert.ok(racingTitle.includes('Balap'));
+  assert.ok(racingTitle.includes('Jakarta'));
+
+  const racingProj = buildProjectFromPrompt('buatkan game balap cyber neon di jakarta dengan 7 shard');
+  assert.equal(racingProj.brief.genre, '3D Arcade Racing');
+  assert.equal(racingProj.runtimeConfig.shardCount, 7);
+  assert.ok(racingProj.brief.coreLoop.toLowerCase().includes('drift'));
+  assert.ok(racingProj.spriteBrief);
+  assert.ok(racingProj.handoffReport);
+  assert.equal(racingProj.handoffReport!.currentState, 'BUILD_READY');
+  assert.equal(racingProj.handoffReport!.buildBlocked, false);
+  assert.ok(
+    racingProj.handoffReport!.envelopes.some(
+      (e) => e.fromAgent === 'GDD' && e.toAgent === 'Asset' && e.messageType === 'HANDOFF'
+    )
+  );
+  assert.ok(
+    racingProj.handoffReport!.envelopes.some(
+      (e) => e.fromAgent === 'Asset' && e.toAgent === 'Code' && e.messageType === 'HANDOFF'
+    )
+  );
+  assert.ok(
+    racingProj.handoffReport!.envelopes.some(
+      (e) => e.fromAgent === 'Code' && e.toAgent === 'QA' && e.messageType === 'VALIDATION_PASS'
+    )
+  );
+
+  // 2. Strict blocking when GDD contract fails (allowAutoRepair: false)
+  const brokenGddProj = {
+    ...racingProj,
+    brief: { ...racingProj.brief, title: '' },
+  };
+  const gddBlocked = runMultiAgentHandoffOrchestration(brokenGddProj, { allowAutoRepair: false });
+  assert.equal(gddBlocked.report.currentState, 'BUILD_BLOCKED');
+  assert.equal(gddBlocked.report.buildBlocked, true);
+  assert.ok(gddBlocked.report.blockingReasons.some((r) => r.includes('[GDD]')));
+
+  // 3. Strict blocking when Asset Pipeline violates draw calls / texel density / NaN
+  const dirtyAssets = [
+    {
+      name: 'Corrupt_Boss_Mesh',
+      kind: 'mesh' as const,
+      drawCalls: 48,
+      texelDensityPxPerM: 64,
+      tris: 72000,
+      sizeKb: 2400,
+      hasNaN: true,
+    },
+  ];
+  const assetBlocked = runMultiAgentHandoffOrchestration(racingProj, {
+    importedAssets: dirtyAssets,
+    liveDrawCalls: 48,
+    liveMemoryMb: 210,
+    allowAutoRepair: false,
+  });
+  assert.equal(assetBlocked.report.currentState, 'BUILD_BLOCKED');
+  assert.equal(assetBlocked.report.buildBlocked, true);
+  assert.ok(assetBlocked.report.blockingReasons.some((r) => r.includes('[Asset]')));
+
+  // CI/CD pipeline must also refuse to emit compilation artifacts when handoff/assets are blocked
+  const blockedCiCd = runEngineCiCdPipeline(
+    racingProj,
+    dirtyAssets,
+    { cpuMs: 14, gpuMs: 11, drawCalls: 48, memoryMb: 210, fps: 26 },
+    { targetMode: 'all', versionTag: 'v13.0.9-test' }
+  );
+  assert.equal(blockedCiCd.overallStatus, 'failed');
+  assert.equal(blockedCiCd.artifacts.length, 0);
+  assert.equal(blockedCiCd.handoffReport?.buildBlocked, true);
+  assert.ok(blockedCiCd.errorLogs.some((l) => l.code === 'ERR_HANDOFF_GATE'));
+
+  // 4. Strict blocking when Code/FSM has an unreachable state
+  const unreachableFsmProj = {
+    ...racingProj,
+    stateMachine: {
+      ...racingProj.stateMachine,
+      nodes: [
+        ...racingProj.stateMachine.nodes,
+        {
+          id: 'orphan_secret',
+          name: 'Orphan Secret',
+          onEnter: 'noop',
+          onUpdate: 'noop',
+          onExit: 'noop',
+          scriptHook: 'onOrphan()',
+          x: 600,
+          y: 180,
+        },
+      ],
+    },
+  };
+  const codeBlocked = runMultiAgentHandoffOrchestration(unreachableFsmProj, { allowAutoRepair: false });
+  assert.equal(codeBlocked.report.currentState, 'BUILD_BLOCKED');
+  assert.equal(codeBlocked.report.buildBlocked, true);
+  assert.ok(codeBlocked.report.blockingReasons.some((r) => r.includes('[Code]')));
+
+  // 5. Validation feedback repair loop converges when allowAutoRepair is true on runtime budget overrun
+  const repaired = runMultiAgentHandoffOrchestration(racingProj, {
+    liveDrawCalls: 44,
+    liveMemoryMb: 325,
+    allowAutoRepair: true,
+    maxRepairAttempts: 2,
+  });
+  assert.equal(repaired.report.currentState, 'BUILD_READY');
+  assert.equal(repaired.report.buildBlocked, false);
+  assert.ok(repaired.report.repairAttempts >= 1);
+  assert.ok(repaired.report.stateTrace.includes('FEEDBACK_REPAIR'));
+
+  // 6. sanitizeRuntimeConfigPatch rejects malformed hex & clamps out-of-range numeric inputs
+  const sanitized = sanitizeRuntimeConfigPatch(racingProj.runtimeConfig, {
+    skyHex: 'not-a-hex;javascript:alert(1)',
+    moveSpeed: 999,
+    shardCount: 42,
+    audioTempoBpm: 999,
+    projectionMode: 'invalid_mode' as never,
+  });
+  assert.equal(sanitized.skyHex, racingProj.runtimeConfig.skyHex);
+  assert.equal(sanitized.moveSpeed, 14);
+  assert.equal(sanitized.shardCount, 8);
+  assert.equal(sanitized.audioTempoBpm, 164);
+  assert.equal(sanitized.projectionMode, racingProj.runtimeConfig.projectionMode);
+});
+
+test('MungilV7 Security Quarantine, GameSpec v2, ZeroGcPool/LRU/PowerSave, ShelfAtlas 512 & Mini-Graph 32-step cap work accurately', async () => {
+  const {
+    QUARANTINE_MAX_BYTES,
+    quarantineImportJson,
+    scanUnsafePayloadPatterns,
+  } = await import('./ioUtils');
+  const {
+    BoundedLruCache,
+    MungilV7PowerSaveMonitor,
+    ZeroGcObjectPool,
+    runMungilV7SmokeTest,
+  } = await import('./qolbuCore');
+  const {
+    evaluateLogicMiniGraph,
+    packShelfAtlas512,
+    validateActionFrameData,
+  } = await import('./stateMachine');
+  const { validateAndMigrateImportedProjectJson } = await import('./storageRecovery');
+  const {
+    applyCreativeVariantToProject,
+    buildCreativeSpecV2,
+    buildProjectFromPrompt,
+    runMultiAgentHandoffOrchestration,
+  } = await import('./studioPipeline');
+
+  // 1. Security Quarantine blocks XSS, prototype pollution, excessive nesting > 5, and > 512 KB payloads
+  assert.equal(QUARANTINE_MAX_BYTES, 512 * 1024);
+  assert.equal(quarantineImportJson('{"name":"<script>alert(1)</script>"}').ok, false);
+  assert.equal(quarantineImportJson('{"url":"javascript:alert(1)"}').ok, false);
+  assert.equal(quarantineImportJson('{"__proto__":{"polluted":true}}').ok, false);
+  assert.equal(quarantineImportJson('{"a":{"b":{"c":{"d":{"e":{"f":1}}}}}}').ok, false);
+
+  const oversized = JSON.stringify({ pad: 'x'.repeat(QUARANTINE_MAX_BYTES + 2048) });
+  assert.equal(quarantineImportJson(oversized).ok, false);
+
+  const cleanConfig = quarantineImportJson<{ mode: string; speed: number }>('{"mode":"3d_pbr","speed":8.5}');
+  assert.equal(cleanConfig.ok, true);
+  assert.equal(cleanConfig.data?.mode, '3d_pbr');
+
+  const protoObj = Object.create(null) as Record<string, unknown>;
+  Object.defineProperty(protoObj, 'prototype', { value: { evil: true }, enumerable: true });
+  assert.ok(scanUnsafePayloadPatterns(protoObj).some((f) => f.includes('prototype-key')));
+
+  const cleanProj = buildProjectFromPrompt('Nusantara Temple Parkour', 'Garuda Trial');
+  const poisonedImportJson = JSON.stringify({
+    ...cleanProj,
+    brief: { ...cleanProj.brief, title: '<script>evil()</script>' },
+  });
+  assert.equal(validateAndMigrateImportedProjectJson(poisonedImportJson).ok, false);
+
+  // 2. Handoff orchestration blocks BUILD_BLOCKED on XSS/prototype injection even when allowAutoRepair is true
+  const poisonedGddProj = {
+    ...cleanProj,
+    brief: { ...cleanProj.brief, prompt: 'javascript:alert(document.cookie)' },
+  };
+  const blockedGddSec = runMultiAgentHandoffOrchestration(poisonedGddProj, { allowAutoRepair: true });
+  assert.equal(blockedGddSec.report.currentState, 'BUILD_BLOCKED');
+  assert.equal(blockedGddSec.report.buildBlocked, true);
+  assert.ok(blockedGddSec.report.blockingReasons.some((r) => r.includes('Security Quarantine')));
+  assert.equal(
+    blockedGddSec.report.stages[0].checks.find((c) => c.id === 'gdd_security_quarantine')?.passed,
+    false
+  );
+
+  const poisonedFsmProj = {
+    ...cleanProj,
+    stateMachine: {
+      ...cleanProj.stateMachine,
+      nodes: cleanProj.stateMachine.nodes.map((n, idx) =>
+        idx === 0 ? { ...n, scriptHook: 'eval("bad()")' } : n
+      ),
+    },
+  };
+  const blockedCodeSec = runMultiAgentHandoffOrchestration(poisonedFsmProj, { allowAutoRepair: true });
+  assert.equal(blockedCodeSec.report.currentState, 'BUILD_BLOCKED');
+  assert.equal(blockedCodeSec.report.buildBlocked, true);
+  assert.ok(blockedCodeSec.report.blockingReasons.some((r) => r.includes('Quarantine blocked FSM payload')));
+  assert.equal(
+    blockedCodeSec.report.stages[2].checks.find((c) => c.id === 'code_security_and_v7_smoke')?.passed,
+    false
+  );
+
+  // 3. GameSpec v2 extracts protagonist, Indonesian Sacred Rules, quoted dialogue, compromises & 3 variants
+  const promptV2 =
+    'Ksatria bernama Arya harus menjaga gerbang dengan 1000+ karakter dan ray tracing dan tidak boleh jatuh, "Bangkitlah!"';
+  const specBalanced = buildCreativeSpecV2(promptV2, 'Action RPG', 'balanced');
+  assert.equal(specBalanced.protagonistName, 'Arya');
+  assert.ok(specBalanced.soulScore >= 55);
+  assert.ok(specBalanced.sacredRules.some((r) => /tidak boleh|harus/i.test(r)));
+  assert.ok(specBalanced.quotedDialogues.includes('Bangkitlah!'));
+  assert.ok(specBalanced.technicalCompromises.some((c) => c.includes('Itel A70 Eco Adaptation')));
+
+  const projBalanced = buildProjectFromPrompt(promptV2, undefined, undefined, 'balanced');
+  assert.equal(projBalanced.brief.genre, 'Action RPG');
+  assert.equal(projBalanced.handoffReport?.currentState, 'BUILD_READY');
+  const projWild = applyCreativeVariantToProject(projBalanced, 'wild');
+  const projSafe = applyCreativeVariantToProject(projBalanced, 'safe');
+  assert.equal(projWild.creativeSpec?.variant, 'wild');
+  assert.equal(projSafe.creativeSpec?.variant, 'safe');
+  assert.equal(projWild.handoffReport?.currentState, 'BUILD_READY');
+  assert.equal(projSafe.handoffReport?.currentState, 'BUILD_READY');
+  assert.ok(projWild.runtimeConfig.moveSpeed > projSafe.runtimeConfig.moveSpeed);
+  assert.ok(projWild.runtimeConfig.shardCount >= projSafe.runtimeConfig.shardCount);
+
+  // 4. ZeroGcObjectPool, BoundedLruCache, MungilV7PowerSaveMonitor & Smoke Test
+  const pool = new ZeroGcObjectPool(3, (i) => ({ id: i, x: 0 }), (item) => { item.x = 0; });
+  const a = pool.acquire();
+  const b = pool.acquire();
+  const c = pool.acquire();
+  assert.ok(a && b && c);
+  assert.equal(pool.acquire(), null);
+  assert.equal(pool.activeCount, 3);
+  assert.equal(pool.release(b.handle), true);
+  assert.equal(pool.activeCount, 2);
+  pool.releaseAll();
+  assert.equal(pool.activeCount, 0);
+
+  const lru = new BoundedLruCache<string, number>(2);
+  lru.set('k1', 1);
+  lru.set('k2', 2);
+  assert.equal(lru.get('k1'), 1); // k1 becomes most recent; k2 is oldest
+  lru.set('k3', 3); // evicts k2
+  assert.equal(lru.size, 2);
+  assert.equal(lru.evictions, 1);
+  assert.equal(lru.has('k2'), false);
+  assert.equal(lru.has('k1'), true);
+
+  const ps = new MungilV7PowerSaveMonitor(280);
+  for (let i = 0; i < 8; i++) ps.step(20, 180, 400, false); // 3200ms < 25 FPS -> enters PowerSave
+  assert.equal(ps.getState().powerSave, true);
+  assert.equal(ps.getState().targetFps, 20);
+  for (let i = 0; i < 20; i++) ps.step(30, 180, 400, false); // recovers > 28 FPS -> exits PowerSave
+  assert.equal(ps.getState().powerSave, false);
+
+  // Immediate heap > 80% budget trigger (80% of 280 = 224)
+  ps.step(30, 240, 16, false);
+  assert.equal(ps.getState().powerSave, true);
+
+  const smoke = runMungilV7SmokeTest();
+  assert.equal(smoke.passed, true);
+
+  // 5. Shelf Atlas 512px packer, Action Frame Data validator & 32-step capped Logic Mini-Graph
+  const atlasOk = packShelfAtlas512([
+    { id: 'hero', w: 128, h: 128 },
+    { id: 'enemy', w: 128, h: 128 },
+    { id: 'shard', w: 64, h: 64 },
+  ]);
+  assert.equal(atlasOk.allFit, true);
+  assert.equal(atlasOk.packedCount, 3);
+
+  const atlasOverflow = packShelfAtlas512([
+    { id: 'huge_boss', w: 600, h: 128 },
+  ]);
+  assert.equal(atlasOverflow.allFit, false);
+  assert.deepEqual(atlasOverflow.overflowIds, ['huge_boss']);
+
+  const framesOk = validateActionFrameData([
+    { id: 'slash', startupFrames: 4, activeFrames: 3, recoveryFrames: 8, damage: 25 },
+  ]);
+  assert.equal(framesOk.valid, true);
+  const framesBad = validateActionFrameData([
+    { id: 'broken', startupFrames: 2, activeFrames: 0, recoveryFrames: 5, damage: 150 },
+  ]);
+  assert.equal(framesBad.valid, false);
+  assert.ok(framesBad.issues.length >= 2);
+
+  const acyclicGraph = evaluateLogicMiniGraph(
+    [
+      { id: 'trig', kind: 'Trigger', nextId: 'act' },
+      { id: 'act', kind: 'Action', actionEffect: { key: 'score', delta: 50 }, nextId: 'cond' },
+      { id: 'cond', kind: 'Condition', conditionKey: 'hasKey', trueNextId: 'win', falseNextId: 'lose' },
+      { id: 'win', kind: 'Result' },
+      { id: 'lose', kind: 'Result' },
+    ],
+    'trig',
+    { hasKey: true, score: 100 }
+  );
+  assert.equal(acyclicGraph.haltedCleanly, true);
+  assert.equal(acyclicGraph.loopCapped, false);
+  assert.equal(acyclicGraph.context.score, 150);
+  assert.deepEqual(acyclicGraph.visitedIds, ['trig', 'act', 'cond', 'win']);
+
+  const cyclicGraph = evaluateLogicMiniGraph(
+    [
+      { id: 'n1', kind: 'Action', actionEffect: { key: 'ticks', delta: 1 }, nextId: 'n2' },
+      { id: 'n2', kind: 'Action', actionEffect: { key: 'ticks', delta: 1 }, nextId: 'n1' },
+    ],
+    'n1'
+  );
+  assert.equal(cyclicGraph.haltedCleanly, false);
+  assert.equal(cyclicGraph.loopCapped, true);
+  assert.equal(cyclicGraph.stepsExecuted, 32);
+  assert.equal(cyclicGraph.context.ticks, 32);
+});
+
+test('Same prompt generates non-identical game outputs, shifted palettes, and clear procedural arena topologies', () => {
+  resetLocalAiSelfLearningState();
+  const prompt = 'Cyber-Nusantara 3D action platformer with parkour dash parry and 7 floating temple shards';
+  const runA = buildProjectFromPrompt(prompt);
+  const runB = buildProjectFromPrompt(prompt);
+
+  assert.notEqual(runA.runtimeConfig.variationSeed, runB.runtimeConfig.variationSeed);
+  assert.notEqual(runA.syncProtocol?.designTokenHash, runB.syncProtocol?.designTokenHash);
+  assert.notEqual(runA.runtimeConfig.variationTag, runB.runtimeConfig.variationTag);
+  assert.notEqual(runA.brief.title, runB.brief.title);
+  assert.equal(runA.runtimeConfig.shardCount, 7);
+  assert.equal(runB.runtimeConfig.shardCount, 7);
+
+  const htmlA = generatePlayableHtml5Export(runA);
+  const htmlB = generatePlayableHtml5Export(runB);
+  assert.notEqual(htmlA, htmlB);
+
+  const topoA = computeArenaTopologyCoords(
+    runA.runtimeConfig.variationSeed,
+    runA.runtimeConfig.layoutTopology
+  );
+  const topoB = computeArenaTopologyCoords(
+    runB.runtimeConfig.variationSeed,
+    runB.runtimeConfig.layoutTopology
+  );
+  assert.equal(topoA.pillarPositions.length, 8);
+  assert.equal(topoA.shardCoords.length, 8);
+  assert.equal(topoA.enemyHomes.length, 3);
+  assert.notDeepEqual(topoA.pillarPositions, topoB.pillarPositions);
+
+  // Verify hero spawn (0, 8) and North Sanctuary Gate (0, -11.5) stay clear of pillars
+  for (const [px, pz] of [...topoA.pillarPositions, ...topoB.pillarPositions]) {
+    assert.ok(Math.hypot(px - 0, pz - 8) >= 2.8, `Pillar (${px}, ${pz}) too close to hero spawn`);
+    assert.ok(Math.hypot(px - 0, pz + 11.5) >= 3.0, `Pillar (${px}, ${pz}) too close to North Gate`);
+  }
+});
+
+test('Multi-Agent Task Queue enforces Logic Agent -> QA Agent sign-off before Compiler Agent unlocks', () => {
+  resetLocalAiSelfLearningState();
+  const cleanProj = buildProjectFromPrompt('Nusantara Tactical Sanctuary');
+  const cleanQueue = runMultiAgentTaskQueuePipeline(cleanProj, {
+    liveDrawCalls: 22,
+    liveMemoryMb: 184,
+  });
+
+  assert.equal(cleanQueue.tasks.length, 5);
+  assert.equal(cleanQueue.compileUnlocked, true);
+  assert.equal(cleanQueue.blockedByQa, false);
+  assert.equal(cleanQueue.tasks[2].agentName, 'Logic Agent');
+  assert.equal(cleanQueue.tasks[2].status, 'qa_validated');
+  assert.equal(cleanQueue.tasks[3].agentName, 'QA Agent');
+  assert.equal(cleanQueue.tasks[3].status, 'qa_validated');
+  assert.equal(cleanQueue.tasks[4].agentName, 'Compiler Agent');
+  assert.equal(cleanQueue.tasks[4].status, 'compiled');
+
+  // Unreachable FSM state must be caught by QA Agent and keep Compiler Agent blocked
+  const brokenLogicProj = {
+    ...cleanProj,
+    stateMachine: {
+      ...cleanProj.stateMachine,
+      nodes: [
+        ...cleanProj.stateMachine.nodes,
+        {
+          id: 'dead_orphan_state',
+          name: 'Dead Orphan',
+          scriptHook: 'orphan()',
+          onEnter: 'noop()',
+          onUpdate: 'noop()',
+          x: 420,
+          y: 220,
+        },
+      ],
+    },
+  };
+  const blockedQueue = runMultiAgentTaskQueuePipeline(brokenLogicProj, {
+    liveDrawCalls: 22,
+    liveMemoryMb: 184,
+  });
+  assert.equal(blockedQueue.compileUnlocked, false);
+  assert.equal(blockedQueue.blockedByQa, true);
+  assert.equal(blockedQueue.tasks[2].status, 'awaiting_qa');
+  assert.equal(blockedQueue.tasks[3].status, 'qa_rejected');
+  assert.equal(blockedQueue.tasks[4].status, 'blocked');
+});
+
+test('Self-Learning Local AI Core curates references, prunes slow patterns, fuses hybrids, and adapts Thompson/UCB1 arms', () => {
+  const initial = resetLocalAiSelfLearningState();
+  assert.ok(initial.concepts.some((c) => c.id === 'legacy_unbatched_drawloop' && !c.deprecated));
+
+  const cycle1 = runLocalAiSelfLearningCycle({
+    sourceUrl: 'https://github.com/pmndrs/three-stdlib',
+    domain: 'rendering_batching',
+    title: 'WebGPU Instanced Mesh Stream',
+    summary: 'Zero-GC instanced draw batching with shared uniforms under 1.6ms frame cost.',
+  });
+
+  assert.equal(cycle1.state.cycleCount, initial.cycleCount + 1);
+  assert.ok(cycle1.newlyPrunedIds.includes('legacy_unbatched_drawloop'));
+  assert.ok(cycle1.newlyPrunedIds.includes('legacy_sync_obj_runtime'));
+  assert.ok(cycle1.newExperiment !== null);
+  assert.ok(cycle1.newExperiment!.predictedGainPct > 0);
+  assert.ok(cycle1.state.curatedSources.some((s) => s.url.includes('pmndrs/three-stdlib')));
+
+  const synth = synthesizeLocalFreeTierAi('Procedural terrain shader for low-end mobile');
+  assert.equal(synth.freeTierZeroKey, true);
+  assert.equal(synth.prunedCount, 2);
+  assert.equal(synth.cycleCount, initial.cycleCount + 1);
+  assert.ok((synth.evolvedInsights?.length ?? 0) >= 2);
+  assert.ok(synth.summary.includes('2 slow patterns pruned'));
+
+  const pick1 = selectVariationArmThompsonUcb({ seed: 2026 });
+  const pick2 = selectVariationArmThompsonUcb({ seed: 2026, avoidArmId: pick1.selectedArm.id });
+  assert.notEqual(pick2.selectedArm.id, pick1.selectedArm.id);
+
+  const afterFeedback = recordLocalAiArmOutcome(pick1.selectedArm.id, 0.92);
+  const updatedArm = afterFeedback.variationArms.find((a) => a.id === pick1.selectedArm.id)!;
+  assert.ok(updatedArm.pulls > getLocalAiSelfLearningState().variationArms[0].pulls || updatedArm.pulls >= 2);
+  resetLocalAiSelfLearningState();
+});
+
+test('GitHub Actions CI/CD workflow, Binary Size Optimization & Mobile CPU/Memory PDF model verify cleanly', () => {
+  resetLocalAiSelfLearningState();
+  const project = buildProjectFromPrompt('Nusantara Archipelago Drift');
+  const binOpt = auditBinarySizeOptimization(project, 96);
+  assert.ok(binOpt.qbinCompressedBytes < binOpt.qbinRawBytes);
+  assert.ok(binOpt.estimatedSavingsPct > 30);
+  assert.equal(binOpt.withinMobileBinaryBudget, true);
+
+  const pdfModel = buildMobilePerformancePdfModel(project, {
+    fps: 30,
+    cpuMs: 11.6,
+    gpuMs: 9.2,
+    drawCalls: 23,
+    triangles: 4680,
+    memoryMb: 186.4,
+    texturesMb: 104,
+    meshesMb: 45,
+    audioMb: 16,
+    runtimeMb: 21.4,
+  });
+  assert.equal(pdfModel.memoryBreakdownMb.warningCap, QOLBU_CONSTANTS.MEMORY_BUDGET_MB);
+  assert.equal(pdfModel.memoryBreakdownMb.hardCap, QOLBU_CONSTANTS.HARD_MEMORY_LIMIT_MB);
+  assert.equal(pdfModel.memoryBreakdownMb.total, 186.4);
+  assert.ok(pdfModel.binaryOptimizationSummary.some((s) => s.includes('QBIN13 Bundle')));
+  assert.ok(pdfModel.taskQueueIntegrityLabel.includes('UNLOCKED'));
+
+  const exePack = generateDesktopExeBuildPack(project.brief, project.runtimeConfig);
+  assert.ok(exePack.ciWorkflowYaml.includes('stage-1-unit-tests-and-binary-opt'));
+  assert.ok(exePack.ciWorkflowYaml.includes('stage-2-mobile-profile-and-pdf-report'));
+  assert.ok(exePack.ciWorkflowYaml.includes('actions/upload-artifact@v4'));
+  assert.ok(exePack.ciWorkflowYaml.includes('stage-3-android-apk'));
+  assert.ok(exePack.ciWorkflowYaml.includes('stage-4-windows-exe'));
+
+  const ciReport = runEngineCiCdPipeline(
+    project,
+    [
+      { name: 'tile_astc.ktx2', kind: 'texture', drawCalls: 2, texelDensityPxPerM: 512, sizeKb: 180 },
+      { name: 'pillars_instanced.glb', kind: 'mesh', drawCalls: 5, texelDensityPxPerM: 384, tris: 4200, sizeKb: 240 },
+    ],
+    { fps: 30, cpuMs: 12.1, gpuMs: 9.4, drawCalls: 22, memoryMb: 186.4 },
+    { targetMode: 'all', versionTag: 'v13.0.99-ci' }
+  );
+  assert.equal(ciReport.overallStatus, 'passed');
+  assert.equal(ciReport.taskQueueReport?.compileUnlocked, true);
+  assert.ok((ciReport.binaryOptimization?.estimatedSavingsPct ?? 0) > 30);
+});
+
+test('MasterOrchestrationController dispatches 3 subsystem waves, enforces 6 cross-module checks, and auto-heals palette/FSM drift', () => {
+  const project = buildProjectFromPrompt('Cyber-Nusantara 3D action with 6 shards and dash parry');
+  assert.ok(project.masterSnapshot);
+  assert.equal(project.masterSnapshot!.tasks.length, 3);
+  assert.deepEqual(
+    project.masterSnapshot!.tasks.map((t) => t.subsystem),
+    ['gdd_generator', 'asset_pipeline', 'logic_agents']
+  );
+  assert.equal(project.masterSnapshot!.consistencyChecks.length, 6);
+  assert.equal(project.masterSnapshot!.stateConsistent, true);
+  assert.ok(project.masterSnapshot!.masterIntegritySeal.startsWith('0x'));
+
+  // Inject deliberate palette drift + invalid shardCount
+  const drifted = structuredClone(project);
+  drifted.runtimeConfig.skyHex = '#FF00AA';
+  drifted.runtimeConfig.shardCount = 99;
+
+  const strictBlocked = runMasterOrchestrationController(drifted, { allowAutoRepair: false });
+  assert.equal(strictBlocked.snapshot.status, 'drift_blocked');
+  assert.equal(strictBlocked.snapshot.stateConsistent, false);
+  assert.ok(strictBlocked.snapshot.driftDetectedCount >= 2);
+  assert.ok(strictBlocked.snapshot.blockingReasons.length >= 2);
+
+  const controller = new MasterOrchestrationController('TEST-MASTER-CTRL');
+  const repaired = controller.orchestrate(drifted, { allowAutoRepair: true });
+  assert.equal(repaired.snapshot.status, 'repaired');
+  assert.equal(repaired.snapshot.stateConsistent, true);
+  assert.ok(repaired.snapshot.driftRepairedCount >= 2);
+  assert.equal(
+    repaired.project.runtimeConfig.skyHex.toUpperCase(),
+    repaired.project.styleBible.palette[0].hex.toUpperCase()
+  );
+  assert.ok(repaired.project.runtimeConfig.shardCount >= 3 && repaired.project.runtimeConfig.shardCount <= 8);
+});
+
+test('GitHub 33x10 catalog uses repaired valid slugs and Multi-Domain Reference Library covers all 10 knowledge domains', () => {
+  assert.equal(GITHUB_33_KEYWORDS.length, 33);
+  assert.equal(GITHUB_33_GROUPS.length, 33);
+
+  const staleSlugs = new Set(['LÖVE/love', 'kaboom/kaboom', 'desandro/zdog', 'cpettitt/dagre', 'p5js/p5.js', 'fusejs/Fuse', 'litegraph/litegraph.js']);
+  for (const grp of GITHUB_33_GROUPS) {
+    assert.equal(grp.repos.length, 10, `Expected 10 repos for ${grp.keyword}`);
+    for (const r of grp.repos) {
+      assert.equal(staleSlugs.has(r.repo), false, `Stale repo slug found: ${r.repo}`);
+      assert.ok(r.url.startsWith('https://github.com/'), `Invalid GitHub URL: ${r.url}`);
+    }
+  }
+
+  const domainIds = REFERENCE_DOMAIN_TABS.filter((t) => t.id !== 'all').map((t) => t.id);
+  assert.equal(domainIds.length, 10);
+  for (const domain of domainIds) {
+    const entries = searchReferenceLibrary('', domain);
+    assert.ok(entries.length >= 2, `Expected >= 2 references for domain ${domain}`);
+  }
+
+  const cadResults = searchReferenceLibrary('sculptor', 'all');
+  assert.ok(cadResults.length >= 1);
+  const bytecodeResults = searchReferenceLibrary('bytecode', 'all');
+  assert.ok(bytecodeResults.length >= 1);
+  assert.ok(MULTI_DOMAIN_REFERENCE_LIBRARY.length >= 25);
+});
+
+test('Prompt-to-game parser maps cameraPreset, expanded sceneBiome, playerMoves, and physics while keeping identical prompts non-identical', () => {
+  const isoPrompt =
+    'Isometric 2.5D volcanic caldera platformer with low gravity, double jump, grapple hook, and WASD tap dash control with 5 shards';
+  const buildA = buildProjectFromPrompt(isoPrompt);
+  const buildB = buildProjectFromPrompt(isoPrompt);
+
+  assert.equal(buildA.runtimeConfig.cameraPreset, 'isometric');
+  assert.equal(buildA.runtimeConfig.projectionMode, '2.5d_isometric');
+  assert.equal(buildA.runtimeConfig.sceneBiome, 'volcanic_caldera');
+  assert.ok(buildA.runtimeConfig.gravity < 20, `Expected low gravity < 20, got ${buildA.runtimeConfig.gravity}`);
+  assert.ok(buildA.runtimeConfig.playerMoves?.some((m) => /double-jump/i.test(m)));
+  assert.ok(buildA.runtimeConfig.playerMoves?.some((m) => /grapple/i.test(m)));
+  assert.ok(buildA.gdd.playerVerbs.some((v) => /grapple|double-jump/i.test(v)));
+
+  const htmlExport = generatePlayableHtml5Export(buildA);
+  assert.ok(htmlExport.includes('volcanic_caldera'));
+  assert.ok(htmlExport.includes('isometric'));
+
+  // Identical prompts must never yield identical variation seeds or builds
+  assert.notEqual(buildA.runtimeConfig.variationSeed, buildB.runtimeConfig.variationSeed);
+  assert.ok(
+    buildA.runtimeConfig.layoutTopology !== buildB.runtimeConfig.layoutTopology ||
+      buildA.runtimeConfig.variationTag !== buildB.runtimeConfig.variationTag ||
+      buildA.runtimeConfig.skyHex !== buildB.runtimeConfig.skyHex
+  );
+
+  // First-person arctic build verification
+  const fpsArctic = buildProjectFromPrompt('First-person arctic glacier stealth survival with parry shield and 4 shards');
+  assert.equal(fpsArctic.runtimeConfig.cameraPreset, 'first_person');
+  assert.equal(fpsArctic.runtimeConfig.sceneBiome, 'arctic_glacier');
+  assert.equal(fpsArctic.runtimeConfig.shardCount, 4);
+});
+
+
+test('MasterOrchestrationController dispatches 3 subsystem waves, enforces 6 cross-module checks, and auto-heals palette/FSM drift', () => {
+  const project = buildProjectFromPrompt('Cyber-Nusantara 3D action with 6 shards and dash parry');
+  assert.ok(project.masterSnapshot);
+  assert.equal(project.masterSnapshot!.tasks.length, 3);
+  assert.deepEqual(
+    project.masterSnapshot!.tasks.map((t) => t.subsystem),
+    ['gdd_generator', 'asset_pipeline', 'logic_agents']
+  );
+  assert.equal(project.masterSnapshot!.consistencyChecks.length, 6);
+  assert.equal(project.masterSnapshot!.stateConsistent, true);
+  assert.ok(project.masterSnapshot!.masterIntegritySeal.startsWith('0x'));
+
+  // Inject deliberate palette drift + invalid shardCount
+  const drifted = structuredClone(project);
+  drifted.runtimeConfig.skyHex = '#FF00AA';
+  drifted.runtimeConfig.shardCount = 99;
+
+  const strictBlocked = runMasterOrchestrationController(drifted, { allowAutoRepair: false });
+  assert.equal(strictBlocked.snapshot.status, 'drift_blocked');
+  assert.equal(strictBlocked.snapshot.stateConsistent, false);
+  assert.ok(strictBlocked.snapshot.driftDetectedCount >= 2);
+  assert.ok(strictBlocked.snapshot.blockingReasons.length >= 2);
+
+  const controller = new MasterOrchestrationController('TEST-MASTER-CTRL');
+  const repaired = controller.orchestrate(drifted, { allowAutoRepair: true });
+  assert.equal(repaired.snapshot.status, 'repaired');
+  assert.equal(repaired.snapshot.stateConsistent, true);
+  assert.ok(repaired.snapshot.driftRepairedCount >= 2);
+  assert.equal(
+    repaired.project.runtimeConfig.skyHex.toUpperCase(),
+    repaired.project.styleBible.palette[0].hex.toUpperCase()
+  );
+  assert.ok(repaired.project.runtimeConfig.shardCount >= 3 && repaired.project.runtimeConfig.shardCount <= 8);
+});
+
+test('GitHub 33x10 catalog uses repaired valid slugs and Multi-Domain Reference Library covers all 10 knowledge domains', () => {
+  assert.equal(GITHUB_33_KEYWORDS.length, 33);
+  assert.equal(GITHUB_33_GROUPS.length, 33);
+
+  const staleSlugs = new Set(['LÖVE/love', 'kaboom/kaboom', 'desandro/zdog', 'cpettitt/dagre', 'p5js/p5.js', 'fusejs/Fuse', 'litegraph/litegraph.js']);
+  for (const grp of GITHUB_33_GROUPS) {
+    assert.equal(grp.repos.length, 10, `Expected 10 repos for ${grp.keyword}`);
+    for (const r of grp.repos) {
+      assert.equal(staleSlugs.has(r.repo), false, `Stale repo slug found: ${r.repo}`);
+      assert.ok(r.url.startsWith('https://github.com/'), `Invalid GitHub URL: ${r.url}`);
+    }
+  }
+
+  const domainIds = REFERENCE_DOMAIN_TABS.filter((t) => t.id !== 'all').map((t) => t.id);
+  assert.equal(domainIds.length, 10);
+  for (const domain of domainIds) {
+    const entries = searchReferenceLibrary('', domain);
+    assert.ok(entries.length >= 2, `Expected >= 2 references for domain ${domain}`);
+  }
+
+  const cadResults = searchReferenceLibrary('sculptor', 'all');
+  assert.ok(cadResults.length >= 1);
+  const bytecodeResults = searchReferenceLibrary('bytecode', 'all');
+  assert.ok(bytecodeResults.length >= 1);
+  assert.ok(MULTI_DOMAIN_REFERENCE_LIBRARY.length >= 25);
+});
+
+test('Prompt-to-game parser maps cameraPreset, expanded sceneBiome, playerMoves, and physics while keeping identical prompts non-identical', () => {
+  const isoPrompt =
+    'Isometric 2.5D volcanic caldera platformer with low gravity, double jump, grapple hook, and WASD tap dash control with 5 shards';
+  const buildA = buildProjectFromPrompt(isoPrompt);
+  const buildB = buildProjectFromPrompt(isoPrompt);
+
+  assert.equal(buildA.runtimeConfig.cameraPreset, 'isometric');
+  assert.equal(buildA.runtimeConfig.projectionMode, '2.5d_isometric');
+  assert.equal(buildA.runtimeConfig.sceneBiome, 'volcanic_caldera');
+  assert.ok(buildA.runtimeConfig.gravity < 20, `Expected low gravity < 20, got ${buildA.runtimeConfig.gravity}`);
+  assert.ok(buildA.runtimeConfig.playerMoves?.some((m) => /double-jump/i.test(m)));
+  assert.ok(buildA.runtimeConfig.playerMoves?.some((m) => /grapple/i.test(m)));
+  assert.ok(buildA.gdd.playerVerbs.some((v) => /grapple|double-jump/i.test(v)));
+
+  const htmlExport = generatePlayableHtml5Export(buildA);
+  assert.ok(htmlExport.includes('volcanic_caldera'));
+  assert.ok(htmlExport.includes('isometric'));
+
+  // Identical prompts must never yield identical variation seeds or builds
+  assert.notEqual(buildA.runtimeConfig.variationSeed, buildB.runtimeConfig.variationSeed);
+  assert.ok(
+    buildA.runtimeConfig.layoutTopology !== buildB.runtimeConfig.layoutTopology ||
+      buildA.runtimeConfig.variationTag !== buildB.runtimeConfig.variationTag ||
+      buildA.runtimeConfig.skyHex !== buildB.runtimeConfig.skyHex
+  );
+
+  // First-person arctic build verification
+  const fpsArctic = buildProjectFromPrompt('First-person arctic glacier stealth survival with parry shield and 4 shards');
+  assert.equal(fpsArctic.runtimeConfig.cameraPreset, 'first_person');
+  assert.equal(fpsArctic.runtimeConfig.sceneBiome, 'arctic_glacier');
+  assert.equal(fpsArctic.runtimeConfig.shardCount, 4);
 });
 
 

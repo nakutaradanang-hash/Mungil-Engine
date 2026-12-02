@@ -1,4 +1,4 @@
-import type { QolbuAuditReport, QolbuLayerSpec, QolbuStageResult } from './types';
+import type { PowerSaveTelemetryState, QolbuAuditReport, QolbuLayerSpec, QolbuStageResult } from './types';
 
 /**
  * QOLBU ENGINE v13.0 FINAL HARDENED — 9 LARANGAN MUTLAK
@@ -10,6 +10,7 @@ export const QOLBU_CONSTANTS = {
   POOL_PARTICLE: 64,
   POOL_AUDIO: 16,
   MEMORY_BUDGET_MB: 280,
+  HARD_MEMORY_LIMIT_MB: 300,
   FRAME_BUDGET_MS: 33.3,
   CPU_BUDGET_MS: 20.0,
   GPU_BUDGET_MS: 14.0,
@@ -494,3 +495,236 @@ export function runQolbu8StageAudit(activeDrawCalls = 24, heapMb = 187.0): Qolbu
     allPassed: stages.every((s) => s.passed),
   };
 }
+
+export class ZeroGcObjectPool<T extends object> {
+  private readonly items: T[] = [];
+  private readonly active: Uint8Array;
+  private readonly resetFn?: (item: T) => void;
+  readonly capacity: number;
+  private _activeCount = 0;
+
+  constructor(capacity: number, factory: (index: number) => T, resetFn?: (item: T) => void) {
+    this.capacity = Math.max(1, capacity);
+    this.active = new Uint8Array(this.capacity);
+    this.resetFn = resetFn;
+    for (let i = 0; i < this.capacity; i++) {
+      this.items.push(factory(i));
+    }
+  }
+
+  get activeCount(): number {
+    return this._activeCount;
+  }
+
+  acquire(): { handle: number; item: T } | null {
+    for (let i = 0; i < this.capacity; i++) {
+      if (this.active[i] === 0) {
+        this.active[i] = 1;
+        this._activeCount += 1;
+        const item = this.items[i];
+        this.resetFn?.(item);
+        return { handle: i, item };
+      }
+    }
+    return null;
+  }
+
+  release(handle: number): boolean {
+    if (handle < 0 || handle >= this.capacity || this.active[handle] === 0) {
+      return false;
+    }
+    this.active[handle] = 0;
+    this._activeCount = Math.max(0, this._activeCount - 1);
+    this.resetFn?.(this.items[handle]);
+    return true;
+  }
+
+  releaseAll(): void {
+    this.active.fill(0);
+    this._activeCount = 0;
+    if (this.resetFn) {
+      for (let i = 0; i < this.capacity; i++) {
+        this.resetFn(this.items[i]);
+      }
+    }
+  }
+}
+
+export class BoundedLruCache<K, V> {
+  private readonly map = new Map<K, V>();
+  readonly maxEntries: number;
+  private _evictions = 0;
+
+  constructor(maxEntries = 128) {
+    this.maxEntries = Math.max(1, maxEntries);
+  }
+
+  get size(): number {
+    return this.map.size;
+  }
+
+  get evictions(): number {
+    return this._evictions;
+  }
+
+  get(key: K): V | undefined {
+    const val = this.map.get(key);
+    if (val === undefined) return undefined;
+    this.map.delete(key);
+    this.map.set(key, val);
+    return val;
+  }
+
+  set(key: K, value: V): void {
+    if (this.map.has(key)) {
+      this.map.delete(key);
+    } else if (this.map.size >= this.maxEntries) {
+      const oldestKey = this.map.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.map.delete(oldestKey);
+        this._evictions += 1;
+      }
+    }
+    this.map.set(key, value);
+  }
+
+  has(key: K): boolean {
+    return this.map.has(key);
+  }
+
+  clear(): void {
+    this.map.clear();
+  }
+}
+
+export class MungilV7PowerSaveMonitor {
+  private readonly state: PowerSaveTelemetryState = {
+    powerSave: false,
+    lowFpsAccumMs: 0,
+    targetFps: 30,
+    particleBudget: QOLBU_CONSTANTS.POOL_PARTICLE,
+    shadowsEnabled: true,
+    reason: null,
+  };
+
+  private readonly memoryBudgetMb: number;
+
+  constructor(memoryBudgetMb = QOLBU_CONSTANTS.MEMORY_BUDGET_MB) {
+    this.memoryBudgetMb = Math.max(128, memoryBudgetMb);
+  }
+
+  getState(): PowerSaveTelemetryState {
+    return this.state;
+  }
+
+  step(fps: number, heapMb: number, deltaMs: number, isHidden = false): PowerSaveTelemetryState {
+    if (isHidden) {
+      this.state.lowFpsAccumMs = 0;
+      return this.state;
+    }
+
+    const clampedDeltaMs = Math.max(0, Math.min(500, Number.isFinite(deltaMs) ? deltaMs : 0));
+    const safeFps = Number.isFinite(fps) ? fps : 30;
+    const safeHeap = Number.isFinite(heapMb) ? heapMb : 180;
+    const highMemThreshold = this.memoryBudgetMb * 0.8;
+
+    if (safeFps < 25) {
+      this.state.lowFpsAccumMs += clampedDeltaMs;
+    } else if (safeFps >= 28) {
+      this.state.lowFpsAccumMs = Math.max(0, this.state.lowFpsAccumMs - clampedDeltaMs * 0.5);
+    }
+
+    if (!this.state.powerSave) {
+      if (safeHeap > highMemThreshold) {
+        this.state.powerSave = true;
+        this.state.targetFps = 20;
+        this.state.particleBudget = 24;
+        this.state.shadowsEnabled = false;
+        this.state.reason = `Heap ${safeHeap.toFixed(1)} MB > 80% budget (${highMemThreshold.toFixed(0)} MB)`;
+      } else if (this.state.lowFpsAccumMs >= 3000) {
+        this.state.powerSave = true;
+        this.state.targetFps = 20;
+        this.state.particleBudget = 24;
+        this.state.shadowsEnabled = false;
+        this.state.reason = 'Sustained <25 FPS for 3000ms on target device';
+      }
+    } else if (safeFps > 28 && safeHeap <= this.memoryBudgetMb * 0.78 && this.state.lowFpsAccumMs <= 0) {
+      this.state.powerSave = false;
+      this.state.targetFps = 30;
+      this.state.particleBudget = QOLBU_CONSTANTS.POOL_PARTICLE;
+      this.state.shadowsEnabled = true;
+      this.state.reason = null;
+    }
+
+    return this.state;
+  }
+}
+
+export interface MungilV7SmokeTestReport {
+  passed: boolean;
+  poolZeroLeak: boolean;
+  lruBounded: boolean;
+  powerSaveTransitionsOk: boolean;
+  physicsFixedStepsOk: boolean;
+  summary: string;
+}
+
+export function runMungilV7SmokeTest(): MungilV7SmokeTestReport {
+  const pool = new ZeroGcObjectPool(
+    16,
+    () => ({ x: 0, y: 0, life: 0 }),
+    (item) => {
+      item.x = 0;
+      item.y = 0;
+      item.life = 0;
+    }
+  );
+  const handles: number[] = [];
+  for (let i = 0; i < 16; i++) {
+    const slot = pool.acquire();
+    if (slot) handles.push(slot.handle);
+  }
+  const fullBlocked = pool.acquire() === null;
+  for (const h of handles) pool.release(h);
+  const poolZeroLeak = handles.length === 16 && fullBlocked && pool.activeCount === 0;
+
+  const lru = new BoundedLruCache<string, number>(4);
+  for (let i = 0; i < 7; i++) {
+    lru.set(`tile-${i}`, i);
+  }
+  const lruBounded = lru.size === 4 && lru.evictions === 3 && !lru.has('tile-0') && lru.has('tile-6');
+
+  const monitor = new MungilV7PowerSaveMonitor(280);
+  for (let i = 0; i < 8; i++) {
+    monitor.step(20, 180, 400, false); // 3200ms <25 FPS -> triggers powerSave
+  }
+  const enteredPowerSave = monitor.getState().powerSave === true;
+  for (let i = 0; i < 20; i++) {
+    monitor.step(30, 180, 400, false); // recovers >28 FPS -> exits powerSave
+  }
+  const exitedPowerSave = monitor.getState().powerSave === false;
+  const powerSaveTransitionsOk = enteredPowerSave && exitedPowerSave;
+
+  // Fixed-step spiral-of-death guard (FIXED_DT=1/30, maxSteps=3)
+  let acc = 0.25; // simulated 250ms stall
+  let steps = 0;
+  const fixedDt = 1 / 30;
+  while (acc >= fixedDt && steps < 3) {
+    acc -= fixedDt;
+    steps += 1;
+  }
+  const physicsFixedStepsOk = steps === 3 && fastClampDt(0.25) === QOLBU_CONSTANTS.DT_MAX_SEC;
+
+  const passed = poolZeroLeak && lruBounded && powerSaveTransitionsOk && physicsFixedStepsOk;
+  return {
+    passed,
+    poolZeroLeak,
+    lruBounded,
+    powerSaveTransitionsOk,
+    physicsFixedStepsOk,
+    summary: passed
+      ? 'MungilV7 Smoke Test PASS: Pool 0-leak · LRU bounded · PowerSave hysteresis · 3-step fixed dt.'
+      : 'MungilV7 Smoke Test FAILED constraint.',
+  };
+}
+

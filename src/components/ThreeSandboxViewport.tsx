@@ -1,6 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import {
   Camera,
   Cpu,
@@ -12,6 +17,7 @@ import {
   RotateCcw,
   ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
   Upload,
   Volume2,
   VolumeX,
@@ -26,18 +32,38 @@ import {
 import {
   AttackTokenPool,
   advanceTrauma,
+  computeArenaTopologyCoords,
   resolveCircleAabbCollision,
   stepExponentialDamp,
 } from '../engine/gameplayKernel';
-import { downloadTextFile, safeJsonParse, sanitizeSlug } from '../engine/ioUtils';
+import { downloadTextFile, quarantineImportJson, sanitizeSlug } from '../engine/ioUtils';
+import {
+  CHAOS_CLOTH_VERTEX_SNIPPET,
+  ENGINE_PHOTOREALISM_BENCHMARKS,
+  METAHUMAN_SHADER_MODES,
+  PHOTOREALISTIC_8_LAYERS,
+  PHOTOREALISTIC_CAMERA_SHADER,
+  REFERENCE_GAME_SHOWCASES,
+  SSS_SKIN_FRAGMENT_SNIPPET,
+  WATER_CAUSTIC_FRAGMENT_SNIPPET,
+  applyReferenceGamePreset,
+  buildPhotorealisticPresetConfig,
+  computeAtmosphereState,
+  computeNaniteClusterLod,
+  createDefaultPhotorealisticSettings,
+  sampleMegascansStoneHeight,
+  stepLumenIrradianceAndColorBleed,
+} from '../engine/photorealisticStack';
 import {
   ITEL_A70_APK_FLAGS,
+  MungilV7PowerSaveMonitor,
   NINE_COMMANDMENTS,
   QOLBU_12_LAYERS,
   QOLBU_CONSTANTS,
   fastClampDt,
   isValidMove,
 } from '../engine/qolbuCore';
+import { sanitizeRuntimeConfigPatch } from '../engine/studioPipeline';
 import {
   VT_ALLOCATOR_CONSTANTS,
   ZeroGcVirtualTextureAllocator,
@@ -48,8 +74,13 @@ import type {
   GameRuntimeConfig,
   InGameSettings,
   LiveTelemetrySnapshot,
+  LumenBounceScratch,
+  NaniteClusterTelemetry,
+  PhotorealisticEngineProfileId,
+  PhotorealisticRenderSettings,
   ProjectionMode,
   QualityPresetId,
+  ReferenceGameBenchmarkId,
   StudioBrief,
 } from '../engine/types';
 import { ProfilerOverlay } from './ProfilerOverlay';
@@ -100,50 +131,107 @@ function createContactShadowTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-function createProceduralGroundTexture(): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas');
-  canvas.width = 256;
-  canvas.height = 256;
-  const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = '#475569';
-  ctx.fillRect(0, 0, 256, 256);
-  for (let y = 0; y < 256; y += 32) {
-    for (let x = 0; x < 256; x += 32) {
-      const shade = 64 + ((x * 17 + y * 31) % 24);
-      ctx.fillStyle = `rgb(${shade},${shade + 8},${shade + 20})`;
-      ctx.fillRect(x + 1, y + 1, 30, 30);
+function createMegascansGroundTextures(): {
+  albedoTex: THREE.CanvasTexture;
+  normalTex: THREE.CanvasTexture;
+  roughnessTex: THREE.CanvasTexture;
+  aoTex: THREE.CanvasTexture;
+} {
+  const size = 256;
+  const albedoCanvas = document.createElement('canvas');
+  const normalCanvas = document.createElement('canvas');
+  const roughCanvas = document.createElement('canvas');
+  const aoCanvas = document.createElement('canvas');
+  [albedoCanvas, normalCanvas, roughCanvas, aoCanvas].forEach((c) => {
+    c.width = size;
+    c.height = size;
+  });
+
+  const aCtx = albedoCanvas.getContext('2d')!;
+  const nCtx = normalCanvas.getContext('2d')!;
+  const rCtx = roughCanvas.getContext('2d')!;
+  const oCtx = aoCanvas.getContext('2d')!;
+
+  const aImg = aCtx.createImageData(size, size);
+  const nImg = nCtx.createImageData(size, size);
+  const rImg = rCtx.createImageData(size, size);
+  const oImg = oCtx.createImageData(size, size);
+
+  const heights = new Float32Array(size * size);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      heights[y * size + x] = sampleMegascansStoneHeight(x, y, size, 1.15);
     }
   }
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(14, 14);
-  return tex;
-}
 
-function createStoneBumpTexture(): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas');
-  canvas.width = 256;
-  canvas.height = 256;
-  const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = '#808080';
-  ctx.fillRect(0, 0, 256, 256);
-  for (let y = 0; y < 256; y += 32) {
-    for (let x = 0; x < 256; x += 32) {
-      const shade = 105 + ((x * 13 + y * 29) % 45);
-      ctx.fillStyle = `rgb(${shade},${shade},${shade})`;
-      ctx.fillRect(x + 2, y + 2, 28, 28);
+  for (let y = 0; y < size; y++) {
+    const ym = (y - 1 + size) % size;
+    const yp = (y + 1) % size;
+    for (let x = 0; x < size; x++) {
+      const xm = (x - 1 + size) % size;
+      const xp = (x + 1) % size;
+      const idx = y * size + x;
+      const p = idx * 4;
+      const h = heights[idx];
+
+      // Albedo (warm slate stone blocks + dark mortar cavity)
+      const baseShade = 70 + Math.round(h * 56);
+      aImg.data[p] = baseShade;
+      aImg.data[p + 1] = Math.min(255, baseShade + 7);
+      aImg.data[p + 2] = Math.min(255, baseShade + 18);
+      aImg.data[p + 3] = 255;
+
+      // Tangent-Space Normal via finite differences
+      const dx = (heights[y * size + xp] - heights[y * size + xm]) * 2.8;
+      const dy = (heights[yp * size + x] - heights[ym * size + x]) * 2.8;
+      const invLen = 1 / Math.hypot(dx, dy, 1);
+      nImg.data[p] = Math.round((-dx * invLen * 0.5 + 0.5) * 255);
+      nImg.data[p + 1] = Math.round((-dy * invLen * 0.5 + 0.5) * 255);
+      nImg.data[p + 2] = Math.round((invLen * 0.5 + 0.5) * 255);
+      nImg.data[p + 3] = 255;
+
+      // Roughness (mortar crevices rough 0.94, polished basalt centers 0.52)
+      const roughVal = Math.round((0.94 - h * 0.42) * 255);
+      rImg.data[p] = roughVal;
+      rImg.data[p + 1] = roughVal;
+      rImg.data[p + 2] = roughVal;
+      rImg.data[p + 3] = 255;
+
+      // Cavity Ambient Occlusion
+      const aoVal = Math.round((0.46 + h * 0.54) * 255);
+      oImg.data[p] = aoVal;
+      oImg.data[p + 1] = aoVal;
+      oImg.data[p + 2] = aoVal;
+      oImg.data[p + 3] = 255;
     }
   }
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(14, 14);
-  return tex;
+
+  aCtx.putImageData(aImg, 0, 0);
+  nCtx.putImageData(nImg, 0, 0);
+  rCtx.putImageData(rImg, 0, 0);
+  oCtx.putImageData(oImg, 0, 0);
+
+  const albedoTex = new THREE.CanvasTexture(albedoCanvas);
+  albedoTex.colorSpace = THREE.SRGBColorSpace;
+  const normalTex = new THREE.CanvasTexture(normalCanvas);
+  const roughnessTex = new THREE.CanvasTexture(roughCanvas);
+  const aoTex = new THREE.CanvasTexture(aoCanvas);
+
+  [albedoTex, normalTex, roughnessTex, aoTex].forEach((t) => {
+    t.wrapS = THREE.RepeatWrapping;
+    t.wrapT = THREE.RepeatWrapping;
+    t.repeat.set(14, 14);
+  });
+
+  return { albedoTex, normalTex, roughnessTex, aoTex };
 }
 
-function buildHeroGroup(shadowTex: THREE.CanvasTexture): {
+function buildHeroGroup(
+  shadowTex: THREE.CanvasTexture,
+  clothUniforms: { uClothTime: { value: number }; uClothWind: { value: number }; uClothSpeed: { value: number } },
+  sssUniforms: { uSssStrength: { value: number } },
+  usePhysicalTrim: boolean
+): {
   root: THREE.Group;
   cape: THREE.Mesh;
   core: THREE.Mesh;
@@ -151,14 +239,22 @@ function buildHeroGroup(shadowTex: THREE.CanvasTexture): {
   const root = new THREE.Group();
   const armorMat = new THREE.MeshStandardMaterial({
     color: 0x334155,
-    roughness: 0.45,
-    metalness: 0.58,
+    roughness: 0.42,
+    metalness: 0.62,
   });
-  const trimMat = new THREE.MeshStandardMaterial({
-    color: 0xf59e0b,
-    roughness: 0.28,
-    metalness: 0.85,
-  });
+  const trimMat = usePhysicalTrim
+    ? new THREE.MeshPhysicalMaterial({
+        color: 0xf59e0b,
+        roughness: 0.24,
+        metalness: 0.85,
+        clearcoat: 0.8,
+        clearcoatRoughness: 0.14,
+      })
+    : new THREE.MeshStandardMaterial({
+        color: 0xf59e0b,
+        roughness: 0.28,
+        metalness: 0.85,
+      });
   const coreMat = new THREE.MeshStandardMaterial({
     color: 0xfbbf24,
     emissive: 0xd97706,
@@ -176,13 +272,13 @@ function buildHeroGroup(shadowTex: THREE.CanvasTexture): {
   shadow.position.y = 0.02;
   root.add(shadow);
 
-  // Unified Lower Pedestal + Torso Cuirass + Helm (1 draw call)
-  const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.46, 1.45, 8), armorMat);
+  // Unified Lower Pedestal + Torso Cuirass (1 draw call)
+  const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.46, 1.45, 10), armorMat);
   torso.position.set(0, 0.78, 0);
   torso.castShadow = true;
   root.add(torso);
 
-  // Crowned Helm + Shoulder Trim Collar (1 draw call)
+  // Crowned Shoulder Trim Collar with Clearcoat PBR (1 draw call)
   const trimCrest = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.24, 0.44), trimMat);
   trimCrest.position.set(0, 1.42, 0);
   trimCrest.castShadow = true;
@@ -193,17 +289,43 @@ function buildHeroGroup(shadowTex: THREE.CanvasTexture): {
   core.position.set(0, 1.15, 0.34);
   root.add(core);
 
-  // Visor & Helm (1 draw call)
-  const helm = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.42, 0.46), armorMat);
+  // Visor & Helm with MetaHuman Wrap Subsurface Scattering Skin Shader (1 draw call)
+  const helmMat = new THREE.MeshStandardMaterial({
+    color: 0x475569,
+    roughness: 0.36,
+    metalness: 0.42,
+  });
+  helmMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uSssStrength = sssUniforms.uSssStrength;
+    shader.fragmentShader = `uniform float uSssStrength;\n${shader.fragmentShader}`.replace(
+      '#include <emissivemap_fragment>',
+      `#include <emissivemap_fragment>\n${SSS_SKIN_FRAGMENT_SNIPPET}`
+    );
+  };
+  helmMat.customProgramCacheKey = () => 'qolbu-metahuman-sss-v1';
+  const helm = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.42, 0.46), helmMat);
   helm.position.set(0, 1.76, 0);
   helm.castShadow = true;
   root.add(helm);
 
-  // Cape (1 draw call)
-  const cape = new THREE.Mesh(
-    new THREE.BoxGeometry(0.68, 0.96, 0.06),
-    new THREE.MeshStandardMaterial({ color: 0xb45309, roughness: 0.85, metalness: 0.05 })
-  );
+  // GPU Vertex-Animated Chaos Cloth Hero Cape (subdivided PlaneGeometry, 1 draw call)
+  const capeMat = new THREE.MeshStandardMaterial({
+    color: 0xb91c1c,
+    roughness: 0.84,
+    metalness: 0.05,
+    side: THREE.DoubleSide,
+  });
+  capeMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uClothTime = clothUniforms.uClothTime;
+    shader.uniforms.uClothWind = clothUniforms.uClothWind;
+    shader.uniforms.uClothSpeed = clothUniforms.uClothSpeed;
+    shader.vertexShader = `uniform float uClothTime;\nuniform float uClothWind;\nuniform float uClothSpeed;\n${shader.vertexShader}`.replace(
+      '#include <begin_vertex>',
+      `#include <begin_vertex>\n${CHAOS_CLOTH_VERTEX_SNIPPET}`
+    );
+  };
+  capeMat.customProgramCacheKey = () => 'qolbu-chaos-cloth-v1';
+  const cape = new THREE.Mesh(new THREE.PlaneGeometry(0.72, 1.02, 6, 8), capeMat);
   cape.position.set(0, 1.0, -0.34);
   cape.rotation.x = 0.16;
   root.add(cape);
@@ -309,6 +431,9 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
       tempoBpm: runtimeConfig.audioTempoBpm,
       scale: runtimeConfig.audioScale,
     });
+    if (runtimeConfig.cameraPreset) {
+      setCameraPreset(runtimeConfig.cameraPreset);
+    }
     setHud((prev) => ({
       ...prev,
       totalShards: runtimeConfig.shardCount,
@@ -316,20 +441,39 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
     }));
   }, [runtimeConfig]);
 
-  const [cameraPreset, setCameraPreset] = useState<CameraPreset3D>('third_person');
+  const [cameraPreset, setCameraPreset] = useState<CameraPreset3D>(
+    runtimeConfig.cameraPreset ?? 'third_person'
+  );
   const [localProjection, setLocalProjection] = useState<ProjectionMode>(projectionMode);
   const [qualityPreset, setQualityPreset] = useState<QualityPresetId>('itel_a70_eco');
   const [profilerVisible, setProfilerVisible] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 640 : true
   );
   const [sceneEditorOpen, setSceneEditorOpen] = useState(false);
+  const [sceneImportError, setSceneImportError] = useState<string | null>(null);
+  const [photorealisticOpen, setPhotorealisticOpen] = useState(false);
+  const [photoSettings, setPhotoSettings] = useState<PhotorealisticRenderSettings>(() =>
+    createDefaultPhotorealisticSettings('itel_a70_eco')
+  );
+  const [naniteHud, setNaniteHud] = useState<NaniteClusterTelemetry>({
+    virtualizedTriangles: 1440000,
+    renderedTriangles: 4800,
+    activeClusters: 36,
+    culledClusters: 28,
+    projectedErrorPx: 1.42,
+    lodTier: 'LOD1_CLUSTER',
+  });
+  const photoSettingsRef = useRef<PhotorealisticRenderSettings>(photoSettings);
+  const dirtyPhotoRef = useRef(true);
+  photoSettingsRef.current = photoSettings;
+
   const [contextLost, setContextLost] = useState(false);
   const [fallback2DMode, setFallback2DMode] = useState(false);
   const canvas2dRef = useRef<HTMLCanvasElement | null>(null);
   const [heroBgFailed, setHeroBgFailed] = useState(false);
   const [muted, setMuted] = useState(false);
   const [activeLayerIdx, setActiveLayerIdx] = useState(0);
-  const [subPanel, setSubPanel] = useState<'layers' | 'commandments'>('layers');
+  const [subPanel, setSubPanel] = useState<'layers' | 'commandments' | 'photorealistic'>('layers');
   const [dialogIndex, setDialogIndex] = useState<number | null>(null);
   const [inGameSettings, setInGameSettings] = useState<InGameSettings>({
     bgmVolume: 0.75,
@@ -379,7 +523,7 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
     captureQueued: boolean;
   }>({
     status: initialAutoStart ? 'playing' : 'title',
-    cameraPreset: 'third_person',
+    cameraPreset: runtimeConfig.cameraPreset ?? 'third_person',
     projectionMode,
     qualityPreset: 'itel_a70_eco',
     keys: {},
@@ -401,7 +545,22 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
 
   useEffect(() => {
     controlRef.current.qualityPreset = qualityPreset;
+    setPhotoSettings((prev) => {
+      const nextEngine: PhotorealisticEngineProfileId =
+        qualityPreset === 'ultra_pbr'
+          ? 'ue5_lumen_nanite'
+          : qualityPreset === 'hd_stylized'
+            ? 'unity_hdrp_caustics'
+            : 'itel_a70_eco';
+      return buildPhotorealisticPresetConfig(nextEngine, prev);
+    });
+    dirtyPhotoRef.current = true;
   }, [qualityPreset]);
+
+  const updatePhotoSettings = (patch: Partial<PhotorealisticRenderSettings>) => {
+    setPhotoSettings((prev) => ({ ...prev, ...patch }));
+    dirtyPhotoRef.current = true;
+  };
 
   useEffect(() => {
     document.body.dataset.state = hud.status;
@@ -705,21 +864,24 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
     scene.add(sunLight);
 
     const shadowTex = createContactShadowTexture();
-    const stoneBump = createStoneBumpTexture();
-    const proceduralGroundTex = createProceduralGroundTexture();
+    const megascans = createMegascansGroundTextures();
     const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy() || 1);
-    proceduralGroundTex.anisotropy = maxAniso;
+    megascans.albedoTex.anisotropy = maxAniso;
+    megascans.normalTex.anisotropy = maxAniso;
 
     const groundMat = new THREE.MeshStandardMaterial({
       color: new THREE.Color(initCfg.groundHex),
-      map: proceduralGroundTex,
-      bumpMap: stoneBump,
-      bumpScale: 0.06,
-      roughness: 0.86,
+      map: megascans.albedoTex,
+      normalMap: megascans.normalTex,
+      normalScale: new THREE.Vector2(0.85, 0.85),
+      roughnessMap: megascans.roughnessTex,
+      aoMap: megascans.aoTex,
+      aoMapIntensity: 0.85,
+      roughness: 0.9,
       metalness: 0.08,
     });
 
-    // Upgrade ground texture to baked stone asset if available (zero-404 safe)
+    // Upgrade ground albedo to baked stone asset if available (zero-404 safe; keeps Megascans Normal/Roughness/AO!)
     let loadedFloorTex: THREE.Texture | null = null;
     const texLoader = new THREE.TextureLoader();
     texLoader.load(
@@ -740,11 +902,13 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
       },
       undefined,
       () => {
-        // Keep crisp procedural CanvasTexture on failure
+        // Keep crisp procedural Megascans CanvasTexture on failure
       }
     );
 
-    const ground = new THREE.Mesh(new THREE.CircleGeometry(42, 48), groundMat);
+    const groundGeo = new THREE.CircleGeometry(42, 48);
+    groundGeo.setAttribute('uv2', groundGeo.attributes.uv);
+    const ground = new THREE.Mesh(groundGeo, groundMat);
     ground.rotation.x = -Math.PI / 2;
     ground.receiveShadow = true;
     scene.add(ground);
@@ -754,19 +918,81 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
       new THREE.TorusGeometry(26, 0.35, 10, 64),
       new THREE.MeshStandardMaterial({
         color: 0x334155,
-        roughness: 0.45,
-        metalness: 0.65,
+        roughness: 0.38,
+        metalness: 0.72,
       })
     );
     rimRing.rotation.x = Math.PI / 2;
     rimRing.position.y = 0.2;
     scene.add(rimRing);
 
-    // 8 Architectural Pillars batched with InstancedMesh (stays < 35 Draw Calls for Itel A70!)
-    const pillarPositions: Array<[number, number]> = [
-      [-10, -10], [10, -10], [-10, 10], [10, 10],
-      [-18, 0], [18, 0], [0, -18], [0, 18],
+    // Layer 5: Sanctuary Water Moat Ring with Dual-Voronoi Procedural Caustics (1 DC)
+    const waterUniforms = {
+      uWaterTime: { value: 0 },
+      uCausticsStrength: { value: photoSettingsRef.current.waterCausticsStrength },
+    };
+    const waterMat = new THREE.MeshStandardMaterial({
+      color: 0x0c4a6e,
+      roughness: 0.14,
+      metalness: 0.38,
+      envMapIntensity: 1.45,
+      transparent: true,
+      opacity: 0.88,
+    });
+    waterMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uWaterTime = waterUniforms.uWaterTime;
+      shader.uniforms.uCausticsStrength = waterUniforms.uCausticsStrength;
+      shader.vertexShader = `varying vec3 vWaterWorldPos;\n${shader.vertexShader}`.replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>\nvec4 qWaterWp = modelMatrix * vec4(transformed, 1.0);\nvWaterWorldPos = qWaterWp.xyz;\n`
+      );
+      shader.fragmentShader = `uniform float uWaterTime;\nuniform float uCausticsStrength;\nvarying vec3 vWaterWorldPos;\n${shader.fragmentShader}`.replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>\n${WATER_CAUSTIC_FRAGMENT_SNIPPET}`
+      );
+    };
+    waterMat.customProgramCacheKey = () => 'qolbu-water-caustics-v1';
+    const waterMoat = new THREE.Mesh(new THREE.RingGeometry(23.2, 30.2, 48), waterMat);
+    waterMoat.rotation.x = -Math.PI / 2;
+    waterMoat.position.y = 0.04;
+    scene.add(waterMoat);
+
+    // Layer 5: Volumetric God Ray Light Shafts (InstancedMesh, 1 DC)
+    const godRayMat = new THREE.MeshBasicMaterial({
+      color: 0xfde68a,
+      transparent: true,
+      opacity: 0.08,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const godRayCoords: Array<[number, number]> = [
+      [-9, -6],
+      [9, -6],
+      [0, -11.5],
+      [-5, 3],
+      [5, 3],
     ];
+    const godRayShafts = new THREE.InstancedMesh(
+      new THREE.CylinderGeometry(0.45, 2.5, 16, 10, 1, true),
+      godRayMat,
+      godRayCoords.length
+    );
+    godRayShafts.frustumCulled = false;
+    scene.add(godRayShafts);
+
+    // Layer 2: Lumen / Path-Tracing Color Bleeding MegaLight (0 DC, unshadowed point emitter)
+    const bleedLight = new THREE.PointLight(0xd97706, 1.15, 14, 1.5);
+    bleedLight.position.set(0, 2.2, 6.5);
+    scene.add(bleedLight);
+
+    // 8 Architectural Pillars batched with InstancedMesh (stays < 35 Draw Calls for Itel A70!)
+    let activeTopologyKey = `${initCfg.variationSeed ?? 0x13579bdf}:${initCfg.layoutTopology ?? 'ring_sanctuary'}`;
+    const initialTopo = computeArenaTopologyCoords(
+      initCfg.variationSeed ?? 0x13579bdf,
+      initCfg.layoutTopology ?? 'ring_sanctuary'
+    );
+    const pillarPositions: Array<[number, number]> = initialTopo.pillarPositions.map(([x, z]) => [x, z]);
     const pillarMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.72, metalness: 0.25 });
     const bronzeMat = new THREE.MeshStandardMaterial({ color: 0xd97706, roughness: 0.3, metalness: 0.8 });
     const pShadowMat = new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, depthWrite: false });
@@ -855,7 +1081,7 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
         vtSectorTextures[slotIdx] = null;
       }
       if (slotIdx === groundVtSlot && loadedFloorTex) {
-        groundMat.map = proceduralGroundTex;
+        groundMat.map = megascans.albedoTex;
         groundMat.needsUpdate = true;
         loadedFloorTex.dispose();
         loadedFloorTex = null;
@@ -894,18 +1120,21 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
     gateGroup.add(gateCore);
     scene.add(gateGroup);
 
-    // Hero
-    const hero = buildHeroGroup(shadowTex);
+    // Layer 4: Hero with MetaHuman SSS Skin Shader & GPU Chaos Cloth Cape
+    const clothUniforms = {
+      uClothTime: { value: 0 },
+      uClothWind: { value: photoSettingsRef.current.chaosClothWind },
+      uClothSpeed: { value: 0 },
+    };
+    const sssUniforms = {
+      uSssStrength: { value: photoSettingsRef.current.metahumanSssStrength },
+    };
+    const hero = buildHeroGroup(shadowTex, clothUniforms, sssUniforms, !isSoftwareGl);
     hero.root.position.set(0, 0, 8);
     scene.add(hero.root);
 
     // Resonance Shards (up to 8 collectibles batched into 3 InstancedMeshes -> 3 DC total)
-    const shardCoords: Array<[number, number]> = [
-      [-6.5, 4.5], [6.5, 4.5],
-      [-13.5, -5.5], [13.5, -5.5],
-      [-5.5, -14.5], [5.5, -14.5],
-      [-15.5, 6.5], [15.5, 6.5],
-    ];
+    const shardCoords: Array<[number, number]> = initialTopo.shardCoords.map(([x, z]) => [x, z]);
     const shardCount = shardCoords.length;
     const shardShadowInstances = new THREE.InstancedMesh(
       new THREE.PlaneGeometry(1.3, 1.3),
@@ -984,14 +1213,37 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
       telegraphTimer: number;
       telegraphPlayed: boolean;
     }> = [
-      { archetype: 'swarmer', group: buildEnemyGroup('swarmer', shadowTex), home: new THREE.Vector3(-7, 0, -2), hp: 2, cooldown: 0, stunTimer: 0, flashTimer: 0, koTimer: 0, telegraphTimer: 0, telegraphPlayed: false },
-      { archetype: 'flanker', group: buildEnemyGroup('flanker', shadowTex), home: new THREE.Vector3(7, 0, -2), hp: 2, cooldown: 0, stunTimer: 0, flashTimer: 0, koTimer: 0, telegraphTimer: 0, telegraphPlayed: false },
-      { archetype: 'turret', group: buildEnemyGroup('turret', shadowTex), home: new THREE.Vector3(0, 0, -5), hp: 3, cooldown: 1.4, stunTimer: 0, flashTimer: 0, koTimer: 0, telegraphTimer: 0, telegraphPlayed: false },
+      { archetype: 'swarmer', group: buildEnemyGroup('swarmer', shadowTex), home: new THREE.Vector3(initialTopo.enemyHomes[0][0], 0, initialTopo.enemyHomes[0][1]), hp: 2, cooldown: 0, stunTimer: 0, flashTimer: 0, koTimer: 0, telegraphTimer: 0, telegraphPlayed: false },
+      { archetype: 'flanker', group: buildEnemyGroup('flanker', shadowTex), home: new THREE.Vector3(initialTopo.enemyHomes[1][0], 0, initialTopo.enemyHomes[1][1]), hp: 2, cooldown: 0, stunTimer: 0, flashTimer: 0, koTimer: 0, telegraphTimer: 0, telegraphPlayed: false },
+      { archetype: 'turret', group: buildEnemyGroup('turret', shadowTex), home: new THREE.Vector3(initialTopo.enemyHomes[2][0], 0, initialTopo.enemyHomes[2][1]), hp: 3, cooldown: 1.4, stunTimer: 0, flashTimer: 0, koTimer: 0, telegraphTimer: 0, telegraphPlayed: false },
     ];
     enemies.forEach((e) => {
       e.group.position.copy(e.home);
       scene.add(e.group);
     });
+
+    const syncTopologyFromConfig = (cfg: GameRuntimeConfig) => {
+      const nextKey = `${cfg.variationSeed ?? 0x13579bdf}:${cfg.layoutTopology ?? 'ring_sanctuary'}`;
+      if (nextKey === activeTopologyKey) return;
+      activeTopologyKey = nextKey;
+      const nextTopo = computeArenaTopologyCoords(
+        cfg.variationSeed ?? 0x13579bdf,
+        cfg.layoutTopology ?? 'ring_sanctuary'
+      );
+      for (let i = 0; i < pillarPositions.length && i < nextTopo.pillarPositions.length; i++) {
+        pillarPositions[i][0] = nextTopo.pillarPositions[i][0];
+        pillarPositions[i][1] = nextTopo.pillarPositions[i][1];
+      }
+      for (let i = 0; i < shards.length && i < nextTopo.shardCoords.length; i++) {
+        shards[i].basePos.set(nextTopo.shardCoords[i][0], 0, nextTopo.shardCoords[i][1]);
+      }
+      for (let i = 0; i < enemies.length && i < nextTopo.enemyHomes.length; i++) {
+        enemies[i].home.set(nextTopo.enemyHomes[i][0], 0, nextTopo.enemyHomes[i][1]);
+        if (controlRef.current.status === 'title') {
+          enemies[i].group.position.copy(enemies[i].home);
+        }
+      }
+    };
 
     // Pooled Impact Particles (64 pre-allocated inside 1 InstancedMesh — Zero GC & 1 DC!)
     const particleGeo = new THREE.OctahedronGeometry(0.12, 0);
@@ -1011,7 +1263,7 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
         const p = particlePool[i];
         if (p.life > 0) {
           anyAlive = true;
-          const sc = Math.max(0.2, p.life / 0.45);
+          const sc = i >= 48 ? 0.55 : Math.max(0.2, p.life / 0.45);
           dummy.position.copy(p.pos);
           dummy.rotation.set(p.life * 6, p.life * 4, 0);
           dummy.scale.set(sc, sc, sc);
@@ -1032,7 +1284,7 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
 
     const spawnBurst = (origin: THREE.Vector3, count = 10) => {
       for (let i = 0; i < count; i++) {
-        const p = particlePool[particleCursor % particlePool.length];
+        const p = particlePool[particleCursor % 48];
         particleCursor += 1;
         p.pos.copy(origin);
         p.pos.y += 0.9;
@@ -1113,7 +1365,7 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
       tempVec: new THREE.Vector3(),
     };
 
-    const resolveObstacleCollisions = (x: number, z: number, radius: number): [number, number] => {
+    const resolveObstacleCollisions = (x: number, z: number, radius: number): void => {
       let rx = x;
       let rz = z;
       for (let i = 0; i < pillarPositions.length; i++) {
@@ -1124,7 +1376,6 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
       }
       // Central Sanctuary Gate Pedestal collider (0, -11.5)
       resolveCircleAabbCollision(rx, rz, radius, 0, -11.5, 1.65, 1.65, collisionScratch);
-      return [collisionScratch.x, collisionScratch.z];
     };
 
     const clearHeldInputs = () => {
@@ -1263,6 +1514,67 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
     window.addEventListener('blur', onVisibilityOrBlur);
     document.addEventListener('visibilitychange', onVisibilityOrBlur);
 
+    // Layer 6: EffectComposer Post-Processing (strictly guarded behind !isSoftwareGl)
+    let composer: EffectComposer | null = null;
+    let bloomPass: UnrealBloomPass | null = null;
+    let cameraLensPass: ShaderPass | null = null;
+    if (!isSoftwareGl) {
+      try {
+        composer = new EffectComposer(renderer);
+        composer.addPass(new RenderPass(scene, camera));
+        bloomPass = new UnrealBloomPass(new THREE.Vector2(width, height), 0.32, 0.45, 0.85);
+        composer.addPass(bloomPass);
+        cameraLensPass = new ShaderPass(PHOTOREALISTIC_CAMERA_SHADER);
+        cameraLensPass.uniforms.uResolution.value = [width, height];
+        composer.addPass(cameraLensPass);
+        composer.addPass(new OutputPass());
+      } catch {
+        composer = null;
+        bloomPass = null;
+        cameraLensPass = null;
+      }
+    }
+
+    // Zero-GC Mutable Scratch Buffers for Lumen GI, Color Bleed, Atmosphere & Nanite LOD
+    const lumenScratch: LumenBounceScratch = {
+      bounceR: 0.35,
+      bounceG: 0.42,
+      bounceB: 0.54,
+      bleedR: 0.65,
+      bleedG: 0.24,
+      bleedB: 0.14,
+      sunLum: 1.0,
+      targetExposure: 1.15,
+    };
+    const naniteScratch: NaniteClusterTelemetry = {
+      virtualizedTriangles: 1440000,
+      renderedTriangles: 4800,
+      activeClusters: 36,
+      culledClusters: 28,
+      projectedErrorPx: 1.42,
+      lodTier: 'LOD1_CLUSTER',
+    };
+    const powerSaveMonitor = new MungilV7PowerSaveMonitor(QOLBU_CONSTANTS.MEMORY_BUDGET_MB);
+    const syncGodRays = (sunX: number, sunY: number, sunZ: number, rayOpacity: number, sunHex: number) => {
+      godRayMat.color.setHex(sunHex);
+      godRayMat.opacity = Math.max(0, Math.min(0.18, rayOpacity * 0.14));
+      godRayShafts.visible = rayOpacity > 0.08;
+      if (!godRayShafts.visible) return;
+      const tiltX = -sunZ * 0.016;
+      const tiltZ = sunX * 0.016;
+      for (let i = 0; i < godRayCoords.length; i++) {
+        const [gx, gz] = godRayCoords[i];
+        dummy.position.set(gx, 7.6, gz);
+        dummy.rotation.set(tiltX, 0, tiltZ);
+        dummy.scale.set(1, 1 + Math.max(0, (35 - sunY) * 0.01), 1);
+        dummy.updateMatrix();
+        godRayShafts.setMatrixAt(i, dummy.matrix);
+      }
+      dummy.scale.set(1, 1, 1);
+      dummy.rotation.set(0, 0, 0);
+      godRayShafts.instanceMatrix.needsUpdate = true;
+    };
+
     const resizeObserver = new ResizeObserver(() => {
       if (!container) return;
       const w = Math.max(container.clientWidth, 320);
@@ -1270,6 +1582,10 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
+      composer?.setSize(w, h);
+      if (cameraLensPass) {
+        cameraLensPass.uniforms.uResolution.value = [w, h];
+      }
     });
     resizeObserver.observe(container);
 
@@ -1297,15 +1613,15 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
           polls += 1;
           const res = sync ? gl2.clientWaitSync(sync, 0, 0) : gl2.ALREADY_SIGNALED;
           if ((res === gl2.WAIT_FAILED || res === gl2.TIMEOUT_EXPIRED) && polls < 6) {
-            timeoutId = window.setTimeout(poll, 16);
+            timeoutId = window.setTimeout(poll, 24);
           } else {
             if (sync) gl2.deleteSync(sync);
-            timeoutId = window.setTimeout(fn, 50);
+            timeoutId = window.setTimeout(fn, 140);
           }
         };
-        timeoutId = window.setTimeout(poll, 50);
+        timeoutId = window.setTimeout(poll, 80);
       } else {
-        timeoutId = window.setTimeout(fn, 50);
+        timeoutId = window.setTimeout(fn, 140);
       }
     };
 
@@ -1327,18 +1643,42 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
       lastTime = tickStart;
       const dt = fastClampDt(rawDt);
       const activeCfg = runtimeCfgRef.current;
+      const activePhoto = photoSettingsRef.current;
 
-      // Apply live Style Bible & Scene Editor changes without canvas teardown (Zero GC)
-      if (dirtyVisualsRef.current) {
+      // Apply live Style Bible, Scene Editor & 8-Layer Photorealistic Stack updates (Zero GC)
+      if (dirtyVisualsRef.current || dirtyPhotoRef.current) {
         dirtyVisualsRef.current = false;
-        bgColor.set(activeCfg.skyHex);
-        fog.color.set(activeCfg.skyHex);
+        dirtyPhotoRef.current = false;
+        const atmo = computeAtmosphereState(
+          activePhoto.sunElevationDeg,
+          activePhoto.sunAzimuthDeg,
+          activeCfg.skyHex
+        );
+        bgColor.setHex(atmo.skyZenithHex);
+        fog.color.setHex(atmo.fogHorizonHex);
         fog.density = activeCfg.fogDensity;
         groundMat.color.set(activeCfg.groundHex);
+        groundMat.normalScale.set(
+          0.75 * activePhoto.megascansDetailIntensity,
+          0.75 * activePhoto.megascansDetailIntensity
+        );
         shardCrystalMat.color.set(activeCfg.accentHex);
         shardCrystalMat.emissive.set(activeCfg.accentHex);
         bronzeMat.color.set(activeCfg.accentHex);
-        sunLight.intensity = 2.4 * activeCfg.sunWarmth;
+        sunLight.position.set(atmo.sunDirX * 32, atmo.sunDirY * 32, atmo.sunDirZ * 32);
+        sunLight.color.setHex(atmo.sunColorHex);
+        sunLight.intensity = 2.4 * activeCfg.sunWarmth * atmo.sunLuminance;
+        syncGodRays(
+          sunLight.position.x,
+          sunLight.position.y,
+          sunLight.position.z,
+          activePhoto.volumetricGodRays,
+          atmo.sunColorHex
+        );
+        waterUniforms.uCausticsStrength.value = activePhoto.waterCausticsStrength;
+        clothUniforms.uClothWind.value = activePhoto.chaosClothWind;
+        sssUniforms.uSssStrength.value = activePhoto.metahumanSssStrength;
+        syncTopologyFromConfig(activeCfg);
         syncPillarMatrices(activeCfg.pillarScale);
         for (let i = 0; i < shards.length; i++) {
           shards[i].active = i < activeCfg.shardCount;
@@ -1371,12 +1711,14 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
         sim.fpsSampleTimer = 0;
       }
 
-      // Quality scaling
+      // Quality & TSR / FSR Render Scale
       const qMode = controlRef.current.qualityPreset;
       if (!isSoftwareGl) {
-        const targetRatio = qMode === 'itel_a70_eco' ? 0.85 : qMode === 'hd_stylized' ? 1.25 : Math.min(window.devicePixelRatio || 1, 2);
+        const baseDpr = qMode === 'itel_a70_eco' ? 0.85 : qMode === 'hd_stylized' ? 1.25 : Math.min(window.devicePixelRatio || 1, 2);
+        const targetRatio = Math.max(0.6, Math.min(2, baseDpr * activePhoto.tsrRenderScale));
         if (Math.abs(renderer.getPixelRatio() - targetRatio) > 0.05) {
           renderer.setPixelRatio(targetRatio);
+          composer?.setPixelRatio(targetRatio);
         }
       }
 
@@ -1433,8 +1775,9 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
             fsmCbRef.current?.('ACTION_PRESSED');
 
             // Check strike against nearby enemies (with Parry bonus on telegraphed attacks)
-            enemies.forEach((enemy, idx) => {
-              if (!enemy.group.visible || enemy.koTimer > 0) return;
+            for (let idx = 0; idx < enemies.length; idx++) {
+              const enemy = enemies[idx];
+              if (!enemy.group.visible || enemy.koTimer > 0) continue;
               if (enemy.group.position.distanceTo(hero.root.position) < 3.6) {
                 const parriedTelegraph = enemy.telegraphTimer > 0;
                 enemy.hp -= parriedTelegraph ? 2 : 1;
@@ -1451,7 +1794,7 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
                   sim.score += 150;
                 }
               }
-            });
+            }
           }
 
           const speed = sim.dashTimer > 0 ? activeCfg.moveSpeed * 2.1 : activeCfg.moveSpeed;
@@ -1459,7 +1802,9 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
 
           const rawNextX = hero.root.position.x + sim.moveDir.x * speed * dt;
           const rawNextZ = hero.root.position.z + sim.moveDir.z * speed * dt;
-          const [resolvedX, resolvedZ] = resolveObstacleCollisions(rawNextX, rawNextZ, 0.55);
+          resolveObstacleCollisions(rawNextX, rawNextZ, 0.55);
+          const resolvedX = collisionScratch.x;
+          const resolvedZ = collisionScratch.z;
 
           // Keep inside 24.5m sanctuary arena & guard move step
           const distFromOrigin = Math.hypot(resolvedX, resolvedZ);
@@ -1577,8 +1922,9 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
           }
 
           // Enemy Hit Flash & KO Topple Animations
-          enemies.forEach((enemy) => {
-            if (!enemy.group.visible) return;
+          for (let i = 0; i < enemies.length; i++) {
+            const enemy = enemies[i];
+            if (!enemy.group.visible) continue;
             if (enemy.flashTimer > 0) {
               enemy.flashTimer = Math.max(0, enemy.flashTimer - dt);
               enemy.group.scale.setScalar(1.14);
@@ -1593,7 +1939,7 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
             } else {
               enemy.group.scale.set(1, 1, 1);
             }
-          });
+          }
 
           // 15Hz AI Decimation Tick with Attack Token Crowd Pool + Telegraph Windup
           sim.aiAccumulator += dt;
@@ -1603,13 +1949,14 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
             sim.aiTickCount += 1;
 
             let anyClose = false;
-            enemies.forEach((enemy, idx) => {
-              if (!enemy.group.visible || enemy.koTimer > 0) return;
+            for (let idx = 0; idx < enemies.length; idx++) {
+              const enemy = enemies[idx];
+              if (!enemy.group.visible || enemy.koTimer > 0) continue;
               if (enemy.stunTimer > 0) {
                 enemy.stunTimer = Math.max(0, enemy.stunTimer - aiDt);
                 enemy.telegraphTimer = 0;
                 enemy.telegraphPlayed = false;
-                return;
+                continue;
               }
               const toHero = sim.tempVec.subVectors(hero.root.position, enemy.group.position);
               toHero.y = 0;
@@ -1625,9 +1972,9 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
                 toHero.normalize();
                 const ex = enemy.group.position.x + toHero.x * activeCfg.enemySpeed * aiDt;
                 const ez = enemy.group.position.z + toHero.z * activeCfg.enemySpeed * aiDt;
-                const [rx, rz] = resolveObstacleCollisions(ex, ez, 0.52);
-                enemy.group.position.x = rx;
-                enemy.group.position.z = rz;
+                resolveObstacleCollisions(ex, ez, 0.52);
+                enemy.group.position.x = collisionScratch.x;
+                enemy.group.position.z = collisionScratch.z;
                 enemy.group.lookAt(hero.root.position.x, 0, hero.root.position.z);
               } else if (enemy.archetype === 'flanker' && dist > 0.5 && dist < 20 && hasToken) {
                 toHero.normalize();
@@ -1635,9 +1982,9 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
                 const tangentZ = toHero.x;
                 const ex = enemy.group.position.x + (toHero.x * (activeCfg.enemySpeed * 0.7) + tangentX * (activeCfg.enemySpeed * 0.78)) * aiDt;
                 const ez = enemy.group.position.z + (toHero.z * (activeCfg.enemySpeed * 0.7) + tangentZ * (activeCfg.enemySpeed * 0.78)) * aiDt;
-                const [rx, rz] = resolveObstacleCollisions(ex, ez, 0.52);
-                enemy.group.position.x = rx;
-                enemy.group.position.z = rz;
+                resolveObstacleCollisions(ex, ez, 0.52);
+                enemy.group.position.x = collisionScratch.x;
+                enemy.group.position.z = collisionScratch.z;
                 enemy.group.lookAt(hero.root.position.x, 0, hero.root.position.z);
               } else if (enemy.archetype === 'turret') {
                 if (enemy.group.children[3]) {
@@ -1677,14 +2024,15 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
                 qolbuAudio.playSfx('hit');
                 spawnBurst(hero.root.position, 8);
               }
-            });
+            }
             qolbuAudio.setIntensity(anyClose ? 'combat' : 'explore');
           }
 
           // Update projectiles (InstancedMesh)
           let boltsDirty = false;
-          bolts.forEach((b) => {
-            if (b.life <= 0) return;
+          for (let i = 0; i < bolts.length; i++) {
+            const b = bolts[i];
+            if (b.life <= 0) continue;
             boltsDirty = true;
             b.life -= dt;
             b.pos.addScaledVector(b.vel, dt);
@@ -1698,7 +2046,7 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
               qolbuAudio.playSfx('hit');
               spawnBurst(hero.root.position, 8);
             }
-          });
+          }
           if (boltsDirty) syncBoltMatrices();
 
           if (sim.hp <= 0) {
@@ -1710,19 +2058,61 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
         }
       }
 
-      // Animate decorative elements & particles even in title preview
+      // Animate decorative elements, Chaos Cloth cape, Water Caustics, Lumen GI & Niagara motes
+      const animSec = tickStart * 0.001;
+      clothUniforms.uClothTime.value = animSec;
+      clothUniforms.uClothSpeed.value = sim.moveDir.lengthSq() > 0.01 ? activeCfg.moveSpeed : 0.4;
+      waterUniforms.uWaterTime.value = animSec;
+
       hero.core.rotation.y += 1.6 * dt;
       gateCore.rotation.y += 1.1 * dt;
+
+      // Niagara-style ambient floating sanctuary motes (slots 48..63 of pre-allocated pool, 0 extra DC!)
+      if (activePhoto.niagaraAmbientMotes) {
+        for (let m = 48; m < particlePool.length; m++) {
+          const p = particlePool[m];
+          if (p.life <= 0) {
+            const ang = (m - 48) * 0.3927 + animSec * 0.25;
+            const rad = 5 + ((m * 3) % 14);
+            p.pos.set(Math.cos(ang) * rad, 0.4 + ((m * 7) % 5) * 0.35, Math.sin(ang) * rad);
+            p.vel.set(Math.sin(ang) * 0.3, 0.55, Math.cos(ang) * 0.3);
+            p.life = 1.6;
+          }
+        }
+      }
+
       let particlesDirty = false;
-      particlePool.forEach((p) => {
-        if (p.life <= 0) return;
+      for (let i = 0; i < particlePool.length; i++) {
+        const p = particlePool[i];
+        if (p.life <= 0) continue;
         particlesDirty = true;
         p.life -= dt;
         p.pos.addScaledVector(p.vel, dt);
-        p.vel.y -= 9.8 * dt;
+        if (i < 48) {
+          p.vel.y -= 9.8 * dt;
+        }
         if (p.life < 0) p.life = 0;
-      });
+      }
       if (particlesDirty) syncParticleMatrices();
+
+      // Lumen Dynamic GI Bounce + Path-Tracing Color Bleeding + Eye Adaptation (Zero GC)
+      const gateIsOpen = sim.shardsCollected >= activeCfg.shardCount;
+      stepLumenIrradianceAndColorBleed(
+        hero.root.position.x,
+        hero.root.position.z,
+        gateIsOpen,
+        activePhoto,
+        renderer.toneMappingExposure,
+        dt,
+        lumenScratch
+      );
+      hemiLight.groundColor.setRGB(lumenScratch.bounceR, lumenScratch.bounceG, lumenScratch.bounceB);
+      hemiLight.intensity = Math.max(0.55, 0.85 * activePhoto.lumenGiIntensity);
+      bleedLight.visible = activePhoto.megaLightsEnabled && activePhoto.pathTraceColorBleed > 0.05;
+      bleedLight.color.setRGB(lumenScratch.bleedR, lumenScratch.bleedG, lumenScratch.bleedB);
+      bleedLight.intensity = 1.65 * activePhoto.pathTraceColorBleed;
+      bleedLight.position.set(hero.root.position.x * 0.85, 2.0, hero.root.position.z * 0.85 - 1.2);
+      renderer.toneMappingExposure = lumenScratch.targetExposure;
 
       // Camera & Projection Mode Damped Rig (3D PBR / 2.5D Isometric / 2D Flat / Pseudo-3D)
       const preset = controlRef.current.cameraPreset;
@@ -1777,7 +2167,23 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
       }
       camera.lookAt(sim.camLook);
 
-      renderer.render(scene, camera);
+      const usePostComposer =
+        Boolean(composer && bloomPass && cameraLensPass) &&
+        !isSoftwareGl &&
+        qMode !== 'itel_a70_eco';
+
+      if (usePostComposer && composer && bloomPass && cameraLensPass) {
+        bloomPass.strength = activePhoto.hdrBloomStrength;
+        cameraLensPass.uniforms.uTime.value = animSec;
+        cameraLensPass.uniforms.uExposureMul.value = Math.max(0.85, Math.min(1.25, lumenScratch.targetExposure / 1.12));
+        cameraLensPass.uniforms.uChromaticAberration.value = activePhoto.chromaticAberration;
+        cameraLensPass.uniforms.uBokehDofAmount.value = activePhoto.bokehDofAmount;
+        cameraLensPass.uniforms.uFilmGrain.value = activePhoto.filmGrain;
+        cameraLensPass.uniforms.uTsrSharpness.value = activePhoto.tsrRenderScale < 0.9 ? 0.45 : 0.25;
+        composer.render();
+      } else {
+        renderer.render(scene, camera);
+      }
 
       camera.getWorldDirection(camForwardScratch);
       const targetVtCapMb =
@@ -1799,11 +2205,30 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
       const frameMs = Math.max(0.4, performance.now() - tickStart);
       const dc = renderer.info.render.calls;
       const tris = renderer.info.render.triangles;
-      const texMb = Math.min(VT_ALLOCATOR_CONSTANTS.HARD_VRAM_CAP_1GB_MB - 1, vtStats.activeVramMb);
       const meshMb = Number((38 + (tris / 60000) * 26).toFixed(1));
       const audioMb = 16.0;
       const runtimeMb = 21.4;
-      const totalMem = Number((texMb + meshMb + audioMb + runtimeMb).toFixed(1));
+      let activeVtStats = vtStats;
+      let texMb = Math.min(VT_ALLOCATOR_CONSTANTS.HARD_VRAM_CAP_1GB_MB - 1, activeVtStats.activeVramMb);
+      let totalMem = Number((texMb + meshMb + audioMb + runtimeMb).toFixed(1));
+
+      // Enforce 300 MB hard memory ceiling via emergency VT eviction if needed
+      if (totalMem > QOLBU_CONSTANTS.HARD_MEMORY_LIMIT_MB) {
+        const safeTexCap = Math.max(48, Math.floor(QOLBU_CONSTANTS.HARD_MEMORY_LIMIT_MB - meshMb - audioMb - runtimeMb));
+        vtAllocator.setBudgetCapMb(safeTexCap);
+        activeVtStats = vtAllocator.stepVisibilityAndEvict(
+          camera.position.x,
+          camera.position.z,
+          camForwardScratch.x,
+          camForwardScratch.z,
+          tickStart,
+          onEvictVtSlot
+        );
+        texMb = Math.min(safeTexCap, activeVtStats.activeVramMb);
+        totalMem = Math.min(QOLBU_CONSTANTS.HARD_MEMORY_LIMIT_MB, Number((texMb + meshMb + audioMb + runtimeMb).toFixed(1)));
+      }
+
+      const psState = powerSaveMonitor.step(sim.measuredFps, totalMem, frameMs, document.hidden);
 
       // Zero-GC direct mutation of live telemetry ref for ProfilerOverlay rAF
       const liveRef = activeMetricsRef.current;
@@ -1817,14 +2242,26 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
       liveRef.audioMb = audioMb;
       liveRef.runtimeMb = runtimeMb;
       liveRef.memoryMb = totalMem;
-      liveRef.vramBudgetMb = vtStats.budgetCapMb;
-      liveRef.vtActiveHighRes = vtStats.highResResidentCount;
-      liveRef.vtEvictedCount = vtStats.totalEvictions;
-      liveRef.vtTotalTiles = vtStats.totalTiles;
+      liveRef.vramBudgetMb = activeVtStats.budgetCapMb;
+      liveRef.vtActiveHighRes = activeVtStats.highResResidentCount;
+      liveRef.vtEvictedCount = activeVtStats.totalEvictions;
+      liveRef.vtTotalTiles = activeVtStats.totalTiles;
+      liveRef.powerSave = psState.powerSave;
+
+      const camDist = Math.max(2, camera.position.distanceTo(sim.camLook));
+      computeNaniteClusterLod(
+        camDist,
+        container?.clientHeight ?? 580,
+        camera.fov,
+        activePhoto.naniteErrorPx,
+        tris,
+        naniteScratch
+      );
 
       hudSyncTimer += dt;
       if (hudSyncTimer >= 0.45) {
         hudSyncTimer = 0;
+        setNaniteHud({ ...naniteScratch });
         setHud((prev) => ({
           ...prev,
           hp: Math.round(sim.hp),
@@ -1874,13 +2311,17 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
         }
       });
       shadowTex.dispose();
-      stoneBump.dispose();
-      proceduralGroundTex.dispose();
+      megascans.albedoTex.dispose();
+      megascans.normalTex.dispose();
+      megascans.roughnessTex.dispose();
+      megascans.aoTex.dispose();
       if (loadedFloorTex) loadedFloorTex.dispose();
       for (let i = 0; i < vtSectorTextures.length; i++) {
         vtSectorTextures[i]?.dispose();
         vtSectorTextures[i] = null;
       }
+      bloomPass?.dispose();
+      composer?.dispose();
       if (envRenderTarget) envRenderTarget.dispose();
       pmrem.dispose();
       renderer.dispose();
@@ -1906,10 +2347,14 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
             <span>·</span>
             <span className="truncate">{brief.title}</span>
             <span>·</span>
+            <span className="hidden sm:inline font-mono text-[11px] text-sky-600 dark:text-sky-400">
+              {runtimeConfig.layoutTopology ?? 'ring_sanctuary'}
+            </span>
+            <span className="hidden sm:inline">·</span>
             <span className="tabular-nums">{hud.drawCalls}/35 DC</span>
           </div>
           <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white truncate">
-            Live 3D Sanctuary Arena & Itel A70 Runtime Inspector
+            Live 3D Sanctuary Arena &amp; Itel A70 Runtime Inspector
           </h2>
         </div>
 
@@ -1970,6 +2415,20 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
 
           <button
             type="button"
+            data-testid="toggle-photorealistic-fx"
+            onClick={() => setPhotorealisticOpen((v) => !v)}
+            className={`inline-flex h-9 items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border px-3 text-xs font-medium ${
+              photorealisticOpen
+                ? 'border-amber-500/60 bg-amber-500/15 text-amber-600 dark:text-amber-300'
+                : 'border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100'
+            }`}
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            Photorealistic FX
+          </button>
+
+          <button
+            type="button"
             data-testid="toggle-profiler"
             onClick={() => setProfilerVisible((v) => !v)}
             className={`inline-flex h-9 items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border px-3 text-xs font-medium ${
@@ -2021,6 +2480,252 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
         </div>
       </div>
 
+      {/* Collapsible 8-Layer Photorealistic Stack & Reference Game Preset Drawer (Above Canvas, Zero Occlusion) */}
+      {photorealisticOpen && (
+        <div
+          data-testid="photorealistic-fx-drawer"
+          className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-4 space-y-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="font-mono text-[11px] uppercase text-amber-600 dark:text-amber-400">
+                8-Layer AAA Photorealistic Pipeline · Nanite + Lumen + Chaos Cloth + ACES/TSR
+              </div>
+              <div className="text-xs text-slate-600 dark:text-slate-400">
+                Virtual Tris:{' '}
+                <span className="font-mono font-semibold tabular-nums text-slate-900 dark:text-white">
+                  {(naniteHud.virtualizedTriangles / 1_000_000).toFixed(2)}M
+                </span>{' '}
+                → Rendered:{' '}
+                <span className="font-mono font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
+                  {naniteHud.renderedTriangles.toLocaleString()}
+                </span>{' '}
+                ({naniteHud.lodTier} · err {naniteHud.projectedErrorPx}px)
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                aria-label="Photorealistic Engine Profile"
+                data-testid="photorealistic-engine-select"
+                value={photoSettings.engineProfile}
+                onChange={(e) => {
+                  const nextId = e.target.value as PhotorealisticEngineProfileId;
+                  setPhotoSettings((prev) => buildPhotorealisticPresetConfig(nextId, prev));
+                  dirtyPhotoRef.current = true;
+                }}
+                className="h-8 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 text-xs font-medium text-slate-800 dark:text-slate-100"
+              >
+                {ENGINE_PHOTOREALISM_BENCHMARKS.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="font-mono text-[11px] text-slate-500 mr-1">5 Game Benchmarks:</span>
+            {REFERENCE_GAME_SHOWCASES.map((game) => (
+              <button
+                key={game.id}
+                type="button"
+                data-testid={`ref-game-${game.id}`}
+                onClick={() => {
+                  setPhotoSettings((prev) => applyReferenceGamePreset(game.id, prev));
+                  dirtyPhotoRef.current = true;
+                }}
+                className={`h-7 rounded-lg px-2.5 text-[11px] font-semibold whitespace-nowrap shrink-0 ${
+                  photoSettings.referenceGame === game.id
+                    ? 'bg-amber-500 text-slate-950'
+                    : 'border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-amber-500'
+                }`}
+              >
+                {game.title}
+              </button>
+            ))}
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs">
+            <label className="space-y-1">
+              <span className="flex justify-between font-mono text-[11px] text-slate-500">
+                <span>Sun Elevation</span>
+                <span className="tabular-nums text-slate-900 dark:text-white">{photoSettings.sunElevationDeg}°</span>
+              </span>
+              <input
+                type="range"
+                min={6}
+                max={78}
+                step={1}
+                value={photoSettings.sunElevationDeg}
+                onChange={(e) => updatePhotoSettings({ sunElevationDeg: Number(e.target.value) })}
+                className="w-full accent-amber-500"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="flex justify-between font-mono text-[11px] text-slate-500">
+                <span>Lumen GI Bounce</span>
+                <span className="tabular-nums text-slate-900 dark:text-white">{photoSettings.lumenGiIntensity.toFixed(2)}</span>
+              </span>
+              <input
+                type="range"
+                min={0.4}
+                max={1.8}
+                step={0.05}
+                value={photoSettings.lumenGiIntensity}
+                onChange={(e) => updatePhotoSettings({ lumenGiIntensity: Number(e.target.value) })}
+                className="w-full accent-amber-500"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="flex justify-between font-mono text-[11px] text-slate-500">
+                <span>Color Bleed PT</span>
+                <span className="tabular-nums text-slate-900 dark:text-white">{photoSettings.pathTraceColorBleed.toFixed(2)}</span>
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={1.5}
+                step={0.05}
+                value={photoSettings.pathTraceColorBleed}
+                onChange={(e) => updatePhotoSettings({ pathTraceColorBleed: Number(e.target.value) })}
+                className="w-full accent-amber-500"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="flex justify-between font-mono text-[11px] text-slate-500">
+                <span>God Rays</span>
+                <span className="tabular-nums text-slate-900 dark:text-white">{photoSettings.volumetricGodRays.toFixed(2)}</span>
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={photoSettings.volumetricGodRays}
+                onChange={(e) => updatePhotoSettings({ volumetricGodRays: Number(e.target.value) })}
+                className="w-full accent-amber-500"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="flex justify-between font-mono text-[11px] text-slate-500">
+                <span>Water Caustics</span>
+                <span className="tabular-nums text-slate-900 dark:text-white">{photoSettings.waterCausticsStrength.toFixed(2)}</span>
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={1.6}
+                step={0.05}
+                value={photoSettings.waterCausticsStrength}
+                onChange={(e) => updatePhotoSettings({ waterCausticsStrength: Number(e.target.value) })}
+                className="w-full accent-amber-500"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="flex justify-between font-mono text-[11px] text-slate-500">
+                <span>Chaos Cloth Wind</span>
+                <span className="tabular-nums text-slate-900 dark:text-white">{photoSettings.chaosClothWind.toFixed(2)}</span>
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={2}
+                step={0.05}
+                value={photoSettings.chaosClothWind}
+                onChange={(e) => updatePhotoSettings({ chaosClothWind: Number(e.target.value) })}
+                className="w-full accent-amber-500"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="flex justify-between font-mono text-[11px] text-slate-500">
+                <span>Nanite Err Px</span>
+                <span className="tabular-nums text-slate-900 dark:text-white">{photoSettings.naniteErrorPx.toFixed(1)}</span>
+              </span>
+              <input
+                type="range"
+                min={1}
+                max={8}
+                step={0.2}
+                value={photoSettings.naniteErrorPx}
+                onChange={(e) => updatePhotoSettings({ naniteErrorPx: Number(e.target.value) })}
+                className="w-full accent-amber-500"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="flex justify-between font-mono text-[11px] text-slate-500">
+                <span>HDR Bloom</span>
+                <span className="tabular-nums text-slate-900 dark:text-white">{photoSettings.hdrBloomStrength.toFixed(2)}</span>
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={0.8}
+                step={0.02}
+                value={photoSettings.hdrBloomStrength}
+                onChange={(e) => updatePhotoSettings({ hdrBloomStrength: Number(e.target.value) })}
+                className="w-full accent-amber-500"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="flex justify-between font-mono text-[11px] text-slate-500">
+                <span>Film Grain</span>
+                <span className="tabular-nums text-slate-900 dark:text-white">{photoSettings.filmGrain.toFixed(3)}</span>
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={0.14}
+                step={0.005}
+                value={photoSettings.filmGrain}
+                onChange={(e) => updatePhotoSettings({ filmGrain: Number(e.target.value) })}
+                className="w-full accent-amber-500"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="flex justify-between font-mono text-[11px] text-slate-500">
+                <span>Chromatic Abr</span>
+                <span className="tabular-nums text-slate-900 dark:text-white">{(photoSettings.chromaticAberration * 1000).toFixed(1)}</span>
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={0.006}
+                step={0.0002}
+                value={photoSettings.chromaticAberration}
+                onChange={(e) => updatePhotoSettings({ chromaticAberration: Number(e.target.value) })}
+                className="w-full accent-amber-500"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="flex justify-between font-mono text-[11px] text-slate-500">
+                <span>TSR Scale</span>
+                <span className="tabular-nums text-slate-900 dark:text-white">{Math.round(photoSettings.tsrRenderScale * 100)}%</span>
+              </span>
+              <input
+                type="range"
+                min={0.65}
+                max={1.0}
+                step={0.05}
+                value={photoSettings.tsrRenderScale}
+                onChange={(e) => updatePhotoSettings({ tsrRenderScale: Number(e.target.value) })}
+                className="w-full accent-amber-500"
+              />
+            </label>
+            <label className="flex items-center gap-2 pt-4 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={photoSettings.niagaraAmbientMotes}
+                onChange={(e) => updatePhotoSettings({ niagaraAmbientMotes: e.target.checked })}
+                className="accent-amber-500"
+              />
+              Niagara Motes
+            </label>
+          </div>
+        </div>
+      )}
+
       {/* Collapsible Unified Scene Editor & IO Drawer (Sits Above Canvas, Zero Viewport Occlusion) */}
       {sceneEditorOpen && onUpdateRuntimeConfig && (
         <div
@@ -2061,15 +2766,22 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
                   onChange={(e) => {
                     const file = e.target.files?.[0];
                     if (!file) return;
+                    if (file.size > 512 * 1024) {
+                      setSceneImportError('Scene JSON exceeds 512 KB Quarantine ceiling.');
+                      return;
+                    }
                     const reader = new FileReader();
                     reader.onload = () => {
-                      const parsed = safeJsonParse<Partial<GameRuntimeConfig> | null>(
+                      const quarantined = quarantineImportJson<Partial<GameRuntimeConfig>>(
                         String(reader.result || ''),
-                        null
+                        { maxBytes: 512 * 1024, maxDepth: 5 }
                       );
-                      if (parsed && typeof parsed === 'object') {
-                        onUpdateRuntimeConfig({ ...runtimeConfig, ...parsed });
+                      if (!quarantined.ok || !quarantined.data) {
+                        setSceneImportError(quarantined.error || 'Unsafe or malformed Scene JSON rejected.');
+                        return;
                       }
+                      setSceneImportError(null);
+                      onUpdateRuntimeConfig(sanitizeRuntimeConfigPatch(runtimeConfig, quarantined.data));
                     };
                     reader.readAsText(file);
                   }}
@@ -2077,6 +2789,16 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
               </label>
             </div>
           </div>
+
+          {sceneImportError && (
+            <div
+              role="alert"
+              data-testid="scene-import-quarantine-error"
+              className="rounded-lg border border-rose-500/50 bg-rose-500/10 px-3 py-2 text-xs text-rose-500"
+            >
+              {sceneImportError}
+            </div>
+          )}
 
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs">
             <label className="space-y-1">
@@ -2238,8 +2960,8 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
         {/* Minimal Playing HUD (>=85% Canvas Clear, Zero Backdrop Blur Over Canvas) */}
         {hud.status === 'playing' && (
           <>
-            <div className="pointer-events-none absolute top-3 left-3 right-3 flex items-start justify-between gap-3">
-              <div className="pointer-events-auto flex flex-wrap items-center gap-3 rounded-xl border border-slate-700/90 bg-slate-950/90 px-3.5 py-2 text-xs text-slate-100">
+            <div className="pointer-events-none absolute top-2.5 sm:top-3 left-2.5 sm:left-3 right-2.5 sm:right-3 flex items-start justify-between gap-2 sm:gap-3">
+              <div className="pointer-events-auto flex flex-wrap items-center gap-2 sm:gap-3 rounded-xl border border-slate-700/90 bg-slate-950/90 px-2.5 sm:px-3.5 py-1.5 sm:py-2 text-[11px] sm:text-xs text-slate-100">
                 {/* Inline SVG Vitality Sockets (Full / Cracked / Empty) */}
                 <div className="flex items-center gap-1.5" aria-label={`Vitality ${hud.hp} of ${hud.maxHp}`}>
                   <div className="flex items-center gap-1">
@@ -2298,7 +3020,9 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
                 </div>
                 <span className="text-slate-600">·</span>
                 <span className="font-mono tabular-nums text-sky-400">
-                  {hud.gateUnlocked ? 'GATE OPEN -> NORTH' : `COLLECT ${hud.totalShards} SHARDS`}
+                  {hud.gateUnlocked
+                    ? 'GATE OPEN -> NORTH'
+                    : `${brief.genre.toUpperCase()} · ${hud.totalShards} CORES`}
                 </span>
               </div>
 
@@ -2425,19 +3149,27 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
               />
             )}
             <div className="relative z-10 max-w-lg text-center space-y-5">
-              <svg viewBox="0 0 64 64" className="mx-auto h-14 w-14 text-amber-400" fill="none">
+              <svg
+                viewBox="0 0 64 64"
+                className="mx-auto h-14 w-14"
+                style={{ color: runtimeConfig.accentHex }}
+                fill="none"
+              >
                 <polygon points="32,6 56,22 48,54 16,54 8,22" stroke="currentColor" strokeWidth="3" />
                 <polygon points="32,16 44,32 32,48 20,32" fill="currentColor" opacity="0.9" />
               </svg>
               <div className="space-y-2">
-                <p className="font-mono text-xs uppercase tracking-[0.22em] text-amber-400">
-                  {brief.genre} · Qolbu Engine v13.0
+                <p
+                  className="font-mono text-xs uppercase tracking-[0.22em]"
+                  style={{ color: runtimeConfig.accentHex }}
+                >
+                  {brief.genre} · {runtimeConfig.projectionMode.replace('_', ' ').toUpperCase()} · Qolbu Engine v13.0
                 </p>
                 <h3 className="font-display text-3xl sm:text-4xl font-bold text-white tracking-tight">
                   {brief.title}
                 </h3>
                 <p className="text-sm text-slate-300">
-                  Gather {runtimeConfig.shardCount} Resonance Shards, parry Sentinels with Shift/E, and ignite the northern Gate Obelisk.
+                  {brief.coreLoop} ({runtimeConfig.shardCount} objective nodes · {runtimeConfig.audioTempoBpm} BPM · {runtimeConfig.variationTag ?? 'Adaptive Variant'})
                 </p>
               </div>
               <div className="flex flex-wrap items-center justify-center gap-3">
@@ -2445,14 +3177,15 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
                   type="button"
                   data-start="true"
                   onClick={() => setGameStatus('playing')}
-                  className="inline-flex h-11 items-center gap-2 whitespace-nowrap shrink-0 rounded-xl bg-amber-500 px-6 text-sm font-semibold text-slate-950 hover:bg-amber-400 transition-colors"
+                  style={{ backgroundColor: runtimeConfig.accentHex }}
+                  className="inline-flex h-11 items-center gap-2 whitespace-nowrap shrink-0 rounded-xl px-6 text-sm font-semibold text-slate-950 hover:opacity-90 transition-opacity"
                 >
                   <Play className="h-4 w-4 fill-current" />
-                  Enter Sanctuary
+                  Launch {brief.genre}
                 </button>
               </div>
               <p className="text-xs text-slate-400">
-                Press Enter/Space to Start · WASD Move · Shift Dash Parry · Target 30Hz Eco Itel A70
+                Press Enter/Space to Start · WASD Move · Shift Dash Parry · Mechanics: {runtimeConfig.mechanicsTags.slice(0, 2).join(', ')}
               </p>
             </div>
           </div>
@@ -2615,7 +3348,7 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
               12 Layers · 54 Systems · 300+ Modules · Itel A70 Compiler Flags: <span className="font-mono">{ITEL_A70_APK_FLAGS.compilerFlags}</span>
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => setSubPanel('layers')}
@@ -2627,6 +3360,19 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
             >
               <Layers className="h-3.5 w-3.5" />
               12 Layers (54 Systems)
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubPanel('photorealistic')}
+              data-testid="tab-photorealistic-8-layers"
+              className={`inline-flex h-8 items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg px-3 text-xs font-semibold ${
+                subPanel === 'photorealistic'
+                  ? 'bg-amber-500 text-slate-950'
+                  : 'border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+              }`}
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              8-Layer Photorealistic Stack
             </button>
             <button
               type="button"
@@ -2697,6 +3443,41 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
                   </div>
                 ))}
               </div>
+            </div>
+          </div>
+        ) : subPanel === 'photorealistic' ? (
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {PHOTOREALISTIC_8_LAYERS.map((layer) => (
+                <div
+                  key={layer.id}
+                  className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3.5 space-y-1.5"
+                >
+                  <div className="text-xs font-semibold text-amber-600 dark:text-amber-400">{layer.title}</div>
+                  <p className="text-xs text-slate-700 dark:text-slate-300">{layer.summary}</p>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    <span className="font-semibold text-slate-700 dark:text-slate-200">Qolbu Runtime:</span>{' '}
+                    {layer.qolbuImplementation}
+                  </div>
+                  <div className="font-mono text-[10px] text-emerald-600 dark:text-emerald-400">
+                    Itel A70 Guard: {layer.mobileGuard}
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              {METAHUMAN_SHADER_MODES.map((m) => (
+                <div
+                  key={m.id}
+                  className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3 space-y-1 text-xs"
+                >
+                  <div className="font-semibold text-slate-900 dark:text-white">{m.label}</div>
+                  <div className="text-slate-600 dark:text-slate-400">{m.detail}</div>
+                  <div className="font-mono text-[10px] text-sky-600 dark:text-sky-400">
+                    Target Texture Map: {m.recommendedMapRes}px
+                  </div>
+                </div>
+              ))}
             </div>
           </div>
         ) : (

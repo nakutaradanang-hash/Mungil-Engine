@@ -27,6 +27,7 @@ export interface LiveTelemetrySnapshot {
   vtActiveHighRes?: number;
   vtEvictedCount?: number;
   vtTotalTiles?: number;
+  powerSave?: boolean;
 }
 
 export interface StudioBrief {
@@ -279,6 +280,11 @@ export interface GitHubKeywordGroup {
 }
 
 export type AudioScaleId = 'pentatonic' | 'cyber_minor' | 'heroic_major' | 'tension_phrygian';
+export type ArenaLayoutTopology =
+  | 'ring_sanctuary'
+  | 'voxel_steppes'
+  | 'isometric_citadel'
+  | 'spiral_gauntlet';
 
 export interface GameRuntimeConfig {
   projectionMode: ProjectionMode;
@@ -299,6 +305,13 @@ export interface GameRuntimeConfig {
   audioScale: AudioScaleId;
   mechanicsTags: string[];
   activeDnaSummary: string[];
+  variationSeed?: number;
+  layoutTopology?: ArenaLayoutTopology;
+  variationTag?: string;
+  cameraPreset?: CameraPreset3D;
+  sceneBiome?: string;
+  playerMoves?: string[];
+  controlScheme?: string;
 }
 
 export interface AtlasTileSpec {
@@ -357,6 +370,362 @@ export interface InGameSettings {
   showControlHints: boolean;
 }
 
+export type OrchestrationPhaseId =
+  | 'gdd_generation'
+  | 'asset_pipeline'
+  | 'code_execution'
+  | 'build_verified';
+
+export interface OrchestrationPhaseGateReport {
+  phase: OrchestrationPhaseId;
+  label: string;
+  entered: boolean;
+  validated: boolean;
+  feedbackIterations: number;
+  validatorAgent: string;
+  checks: Array<{ name: string; passed: boolean; detail: string }>;
+  autoHealedNotes: string[];
+  blockedReason?: string;
+}
+
+export interface UnifiedOrchestrationState {
+  currentPhase: OrchestrationPhaseId;
+  completedPhases: OrchestrationPhaseId[];
+  converged: boolean;
+  totalFeedbackRounds: number;
+  correlationId: string;
+  phases: OrchestrationPhaseGateReport[];
+  transitionLog: Array<{
+    from: OrchestrationPhaseId | 'init';
+    to: OrchestrationPhaseId;
+    validated: boolean;
+    note: string;
+  }>;
+}
+
+export interface QolbuLayerDispatchPacket {
+  packetId: string;
+  correlationId: string;
+  layerIndex: number;
+  layerTitle: string;
+  assignedAgent: string;
+  priority: 'critical' | 'high' | 'normal';
+  channel: 'directive' | 'validation' | 'feedback';
+  ack: boolean;
+  validated: boolean;
+  summary: string;
+}
+
+export interface Qolbu12LayerDispatchReport {
+  correlationId: string;
+  dispatchedCount: number;
+  validatedCount: number;
+  allLayersValidated: boolean;
+  packets: QolbuLayerDispatchPacket[];
+}
+
+export type AiPbrAssetModuleKind = 'text_to_3d' | 'text_to_texture' | 'text_to_animation';
+
+export interface UvIslandMetric {
+  islandId: string;
+  uMin: number;
+  vMin: number;
+  uMax: number;
+  vMax: number;
+  areaPct: number;
+}
+
+export interface PbrAssetValidationResult {
+  passed: boolean;
+  polyCount: number;
+  maxPolyAllowed: number;
+  texelDensityPxPerM: number;
+  minTexelAllowed: number;
+  maxTexelAllowed: number;
+  uvCoveragePct: number;
+  uvOutOfBoundsCount: number;
+  uvOverlapCount: number;
+  boneCount: number;
+  pbrMapsComplete: boolean;
+  issues: string[];
+  remediation: string[];
+}
+
+export interface GeneratedPbrAssetPackage {
+  id: string;
+  name: string;
+  prompt: string;
+  moduleKind: AiPbrAssetModuleKind;
+  createdAt: string;
+  polyCount: number;
+  vertexCount: number;
+  drawCalls: number;
+  texelDensityPxPerM: number;
+  textureResolution: number;
+  roughnessRange: [number, number];
+  metalnessDefault: number;
+  uvIslands: UvIslandMetric[];
+  boneCount: number;
+  animationClips: Array<{
+    name: string;
+    durationSec: number;
+    keyframeCount: number;
+    loop: boolean;
+    rootMotionSpeedMps: number;
+  }>;
+  objText: string;
+  gltfJson: string;
+  albedoHex: string;
+  secondaryHex: string;
+  accentHex: string;
+  validation: PbrAssetValidationResult;
+  preBuildDescriptor: PreBuildAssetInput;
+}
+
+export type EcosystemConnectorId =
+  | 'figma'
+  | 'instaplay'
+  | 'ai_music'
+  | 'lovable'
+  | 'github'
+  | 'openai'
+  | 'make_a_game'
+  | 'coder_agents'
+  | 'website_builder'
+  | 'mobile_builder'
+  | 'runcomfy_image'
+  | 'airp_video_image';
+
+export interface EcosystemConnectorEntry {
+  id: EcosystemConnectorId;
+  handle: string;
+  category: 'Design' | 'Game Engine' | 'Audio' | 'Code & Web' | 'Mobile' | 'Image & Video' | 'AI Platform';
+  roleInMungilEngine: string;
+  executionMode: 'local_deterministic' | 'free_tier_hybrid';
+  connected: boolean;
+  supportedTaxonomy: string[];
+  lastSyncedPayloadSummary: string;
+}
+
+export type LocalAiTaxonomyCategory =
+  | 'human_character'
+  | 'creature_nature'
+  | 'world_terrain'
+  | 'audio_music_sfx'
+  | 'shader_texture'
+  | 'logic_physics'
+  | 'web_mobile_ui';
+
+export interface LocalAiKnowledgeConcept {
+  id: string;
+  domain: string;
+  title: string;
+  summary: string;
+  efficiencyScore: number;
+  avgLatencyMs: number;
+  rewardAlpha: number;
+  rewardBeta: number;
+  pullCount: number;
+  deprecated: boolean;
+  fusedFrom?: [string, string];
+  sourceUrl?: string;
+  lastUpdatedAt: string;
+}
+
+export interface LocalAiVariationArm {
+  id: string;
+  label: string;
+  layoutTopology: ArenaLayoutTopology;
+  paletteShiftDeg: number;
+  speedBias: number;
+  tempoBias: number;
+  alpha: number;
+  beta: number;
+  pulls: number;
+  avgReward: number;
+}
+
+export interface LocalAiFusionExperiment {
+  id: string;
+  parentIds: [string, string];
+  hybridTitle: string;
+  predictedGainPct: number;
+  benchmarkLatencyMs: number;
+  benchmarkScore: number;
+  promoted: boolean;
+  createdAt: string;
+}
+
+export interface LocalAiSelfLearningState {
+  version: string;
+  cycleCount: number;
+  learningRate: number;
+  concepts: LocalAiKnowledgeConcept[];
+  variationArms: LocalAiVariationArm[];
+  prunedConceptIds: string[];
+  experiments: LocalAiFusionExperiment[];
+  curatedSources: Array<{
+    url: string;
+    domain: string;
+    note: string;
+    addedAt: string;
+  }>;
+  lastCycleSummary: string;
+}
+
+export interface LocalAiSynthesisResponse {
+  provider: string;
+  freeTierZeroKey: boolean;
+  latencyMs: number;
+  category: LocalAiTaxonomyCategory;
+  summary: string;
+  tokens: string[];
+  recommendedSettings: Record<string, string | number | boolean>;
+  evolvedInsights?: string[];
+  prunedCount?: number;
+  cycleCount?: number;
+}
+
+export type SpriteFaceShape = 'oval' | 'round' | 'square' | 'heart' | 'diamond';
+export type SpriteExpression = 'friendly_smile' | 'happy' | 'sad' | 'angry' | 'afraid' | 'surprised' | 'disgusted' | 'neutral';
+export type SpritePoseKind = 'idle' | 'walk' | 'run' | 'attack';
+export type SpriteStyleKind = 'pixel_art' | 'anime_cel' | 'semi_realistic' | 'chibi';
+
+export interface SpriteColorPalette {
+  skinShadowDeep: string;
+  skinShadow: string;
+  skinBase: string;
+  skinLight: string;
+  skinHighlight: string;
+  hairOutline: string;
+  hairShadow: string;
+  hairBase: string;
+  hairHighlight: string;
+  irisDark: string;
+  irisBase: string;
+  irisGlow: string;
+  outfitOutline: string;
+  outfitShadow: string;
+  outfitBase: string;
+  outfitHighlight: string;
+  lipColor: string;
+  lipHighlight: string;
+  blushColor: string;
+}
+
+export interface SpriteDrawingBrief {
+  prompt: string;
+  ageYears: number;
+  gender: 'female' | 'male' | 'neutral';
+  style: SpriteStyleKind;
+  headUnitsRatio: number;
+  canvasSize: 64 | 128 | 256;
+  faceShape: SpriteFaceShape;
+  expression: SpriteExpression;
+  pose: SpritePoseKind;
+  eyeColorName: string;
+  eyeColorHex: string;
+  eyeSizeFactor: number;
+  hasEyelashes: boolean;
+  hairColorName: string;
+  hairColorHex: string;
+  hairStyle: 'ponytail' | 'long_flowing' | 'bob' | 'spiky' | 'twin_tails';
+  skinToneHex: string;
+  outfitDescription: string;
+  outfitColorHex: string;
+  hasClothFolds: boolean;
+  accessories: string[];
+  palette: SpriteColorPalette;
+  compromises: string[];
+}
+
+export interface SpriteFaceObject {
+  centerX: number;
+  headTopY: number;
+  chinY: number;
+  headWidth: number;
+  headHeight: number;
+  eyeLineY: number;
+  noseLineY: number;
+  mouthLineY: number;
+  leftEyeX: number;
+  rightEyeX: number;
+  eyeWidth: number;
+  eyeHeight: number;
+  eyeSpacingPx: number;
+  browTiltDeg: number;
+  mouthCurve: number;
+  hasCatchlights: boolean;
+  hasLashes: boolean;
+}
+
+export interface SpriteHairObject {
+  style: SpriteDrawingBrief['hairStyle'];
+  crownLiftPx: number;
+  clumpCount: number;
+  fringeStrandCount: number;
+  flyawayCount: number;
+  ponytailLengthPx: number;
+}
+
+export interface SpriteConstructionPose {
+  animKind: SpritePoseKind;
+  frameIndex: number;
+  totalFrames: number;
+  canvasSize: number;
+  lineOfActionBend: number;
+  shoulderTilt: number;
+  hipTilt: number;
+  breathOffsetY: number;
+  leftLegSwing: number;
+  rightLegSwing: number;
+  leftArmSwing: number;
+  rightArmSwing: number;
+  silhouetteReadabilityScore: number;
+  face: SpriteFaceObject;
+  hair: SpriteHairObject;
+}
+
+export interface SpriteValidationReport {
+  passed: boolean;
+  hasEyesNoseMouth: boolean;
+  hasIrisPupilCatchlight: boolean;
+  hasHairStrandsAndFlyaways: boolean;
+  hasNonBoxLimbs: boolean;
+  shadingToneCount: number;
+  hasCleanOutline: boolean;
+  hasTransparentBackground: boolean;
+  silhouetteCoveragePct: number;
+  checks: Array<{ id: string; label: string; passed: boolean; detail: string }>;
+  autoRepairedNotes: string[];
+}
+
+export interface SpriteAtlasFrameEntry {
+  id: string;
+  anim: SpritePoseKind;
+  frameIndex: number;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  durationMs: number;
+}
+
+export interface GeneratedSpriteAtlasResult {
+  brief: SpriteDrawingBrief;
+  construction: SpriteConstructionPose;
+  validation: SpriteValidationReport;
+  frameSize: number;
+  atlasSize: 512;
+  frames: SpriteAtlasFrameEntry[];
+  anchor: { x: number; y: number };
+  hitbox: { x: number; y: number; w: number; h: number };
+  previewDataUrlPng: string;
+  atlasDataUrlPng: string;
+  atlasDataUrlWebp: string;
+  atlasMetadataJson: string;
+}
+
 export interface StudioProjectState {
   dbId?: number;
   brief: StudioBrief;
@@ -371,6 +740,14 @@ export interface StudioProjectState {
   activeBranch: string;
   orchestration?: OrchestrationFeedbackTrace;
   syncProtocol?: SyncProtocolSnapshot;
+  unifiedOrchestration?: UnifiedOrchestrationState;
+  layerDispatch?: Qolbu12LayerDispatchReport;
+  spriteBrief?: SpriteDrawingBrief;
+  generatedPbrAssets?: GeneratedPbrAssetPackage[];
+  handoffReport?: MultiAgentHandoffReport;
+  creativeSpec?: CreativeSpecV2Audit;
+  taskQueueReport?: MultiAgentTaskQueueReport;
+  masterSnapshot?: MasterOrchestrationSnapshot;
 }
 
 export type CiCdTargetPlatform = 'all' | 'android_apk' | 'desktop_exe';
@@ -423,6 +800,20 @@ export interface CiCdPipelineRunReport {
   buildRecord: BuildRecordItem;
   artifacts: CiCdArtifactSummary[];
   updatedTechDocsMd?: string;
+  handoffReport?: MultiAgentHandoffReport;
+  taskQueueReport?: MultiAgentTaskQueueReport;
+  binaryOptimization?: {
+    qbinRawBytes: number;
+    qbinCompressedBytes: number;
+    qbinRatioPct: number;
+    qbinCrc32Hex: string;
+    projectedWebGzipKb: number;
+    projectedApkMb: number;
+    projectedExeKb: number;
+    estimatedSavingsPct: number;
+    withinMobileBinaryBudget: boolean;
+    optimizationPasses: string[];
+  };
 }
 
 export type AgentPodCategory = 'GDD' | 'Assets' | 'Code' | 'QA';
@@ -522,3 +913,335 @@ export interface BuildAuditorReport {
   summaryTitle: string;
   summaryBody: string;
 }
+
+export type PhotorealisticEngineProfileId =
+  | 'ue5_lumen_nanite'
+  | 'blackspace_path_trace'
+  | 'unity_hdrp_caustics'
+  | 'cryengine_svogi'
+  | 'godot4_vulkan'
+  | 'itel_a70_eco';
+
+export type ReferenceGameBenchmarkId =
+  | 'matrix_awakens'
+  | 'hellblade_2'
+  | 'crimson_desert'
+  | 'neverness_to_everness'
+  | 'bodycam_unrecord';
+
+export interface PhotorealisticRenderSettings {
+  engineProfile: PhotorealisticEngineProfileId;
+  referenceGame: ReferenceGameBenchmarkId;
+  naniteErrorPx: number; // 1.0 (ultra micropolygon) .. 8.0 (mobile LOD)
+  megascansDetailIntensity: number; // 0 .. 1.5
+  sunElevationDeg: number; // 4 (golden hour) .. 78 (noon)
+  sunAzimuthDeg: number; // 0 .. 360
+  lumenGiIntensity: number; // 0 .. 2.0
+  pathTraceColorBleed: number; // 0 .. 1.5
+  megaLightsEnabled: boolean;
+  virtualShadowMapQuality: 'vsm_2048' | 'pcf_1024' | 'mobile_off';
+  metahumanSssStrength: number; // 0 .. 1.0
+  chaosClothWind: number; // 0 .. 2.0
+  volumetricGodRays: number; // 0 .. 1.0
+  waterCausticsStrength: number; // 0 .. 1.5
+  niagaraAmbientMotes: boolean;
+  acesExposure: number; // 0.7 .. 1.6
+  hdrBloomStrength: number; // 0 .. 1.2
+  bokehDofAmount: number; // 0 .. 1.0
+  chromaticAberration: number; // 0 .. 0.008
+  filmGrain: number; // 0 .. 0.18
+  eyeAdaptationSpeed: number; // 0.5 .. 4.0
+  tsrRenderScale: number; // 0.65 .. 1.0
+}
+
+export interface PhotorealisticLayerSpec {
+  layerNumber: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
+  id: string;
+  title: string;
+  technologies: string[];
+  summary: string;
+  qolbuImplementation: string;
+  mobileGuard: string;
+}
+
+export interface EnginePhotorealismBenchmark {
+  id: PhotorealisticEngineProfileId;
+  name: string;
+  photorealisticStrength: string;
+  bestFor: string;
+  defaultSettings: Partial<PhotorealisticRenderSettings>;
+}
+
+export interface ReferenceGameShowcase {
+  id: ReferenceGameBenchmarkId;
+  title: string;
+  engineLabel: string;
+  signatureTech: string;
+  lightingMood: string;
+  presetSettings: Partial<PhotorealisticRenderSettings>;
+}
+
+export interface NaniteClusterTelemetry {
+  virtualizedTriangles: number;
+  renderedTriangles: number;
+  activeClusters: number;
+  culledClusters: number;
+  projectedErrorPx: number;
+  lodTier: 'LOD0_MICROPOLY' | 'LOD1_CLUSTER' | 'LOD2_PROXY';
+}
+
+export interface LumenBounceScratch {
+  bounceR: number;
+  bounceG: number;
+  bounceB: number;
+  bleedR: number;
+  bleedG: number;
+  bleedB: number;
+  sunLum: number;
+  targetExposure: number;
+}
+
+export type HandoffAgentId = 'GDD' | 'Asset' | 'Code' | 'QA';
+
+export type HandoffMachineState =
+  | 'INIT'
+  | 'GDD_SYNTHESIS'
+  | 'GDD_VERIFY'
+  | 'ASSET_GENERATION'
+  | 'ASSET_VERIFY'
+  | 'CODE_INTEGRATION'
+  | 'CODE_VERIFY'
+  | 'FEEDBACK_REPAIR'
+  | 'BUILD_READY'
+  | 'BUILD_BLOCKED';
+
+export type AgentProtocolMessageType =
+  | 'HANDOFF'
+  | 'VALIDATION_PASS'
+  | 'VALIDATION_FAIL'
+  | 'REPAIR_REQUEST';
+
+export interface AgentProtocolEnvelope<TPayload = Record<string, unknown>> {
+  messageId: string;
+  protocolVersion: 'QOLBU-HANDOFF-v1.0';
+  correlationId: string;
+  sequence: number;
+  fromAgent: HandoffAgentId;
+  toAgent: HandoffAgentId;
+  stateAtEmit: HandoffMachineState;
+  messageType: AgentProtocolMessageType;
+  contractHash: string;
+  timestamp: string;
+  payload: TPayload;
+}
+
+export interface HandoffGateCheck {
+  id: string;
+  stage: 'GDD' | 'Asset' | 'Code' | 'QA';
+  label: string;
+  passed: boolean;
+  blocking: boolean;
+  detail: string;
+  remediation?: string;
+}
+
+export interface HandoffStageReport {
+  stage: 'GDD' | 'Asset' | 'Code' | 'QA';
+  enterState: HandoffMachineState;
+  verifyState: HandoffMachineState;
+  status: 'verified' | 'repaired' | 'blocked';
+  contractHash: string;
+  checks: HandoffGateCheck[];
+  durationMs: number;
+}
+
+export interface MultiAgentHandoffReport {
+  protocolVersion: 'QOLBU-HANDOFF-v1.0';
+  correlationId: string;
+  currentState: HandoffMachineState;
+  stateTrace: HandoffMachineState[];
+  buildBlocked: boolean;
+  blockingReasons: string[];
+  repairAttempts: number;
+  maxRepairAttempts: number;
+  designTokenHash: string;
+  stateChecksum: string;
+  verifiedAt: string;
+  stages: HandoffStageReport[];
+  envelopes: AgentProtocolEnvelope[];
+}
+
+export type CreativeSpecVariant = 'balanced' | 'wild' | 'safe';
+
+export interface CreativeSpecV2Audit {
+  variant: CreativeSpecVariant;
+  protagonistName: string;
+  soulScore: number;
+  sacredRules: string[];
+  quotedDialogues: string[];
+  openAmbiguities: string[];
+  technicalCompromises: string[];
+  genresDetected: string[];
+}
+
+export interface QuarantineValidationResult<T = unknown> {
+  ok: boolean;
+  data: T | null;
+  error: string | null;
+  depth: number;
+  byteLength: number;
+  flaggedPatterns: string[];
+}
+
+export interface PowerSaveTelemetryState {
+  powerSave: boolean;
+  lowFpsAccumMs: number;
+  targetFps: number;
+  particleBudget: number;
+  shadowsEnabled: boolean;
+  reason: string | null;
+}
+
+export type AgentQueueTaskStatus =
+  | 'queued'
+  | 'running'
+  | 'awaiting_qa'
+  | 'qa_validated'
+  | 'qa_rejected'
+  | 'compiled'
+  | 'blocked';
+
+export interface AgentTaskQueueItem {
+  taskId: string;
+  order: number;
+  agentName: 'GDD Agent' | 'Asset Agent' | 'Logic Agent' | 'QA Agent' | 'Compiler Agent';
+  stage: 'gdd' | 'asset' | 'logic' | 'qa_validation' | 'compile';
+  status: AgentQueueTaskStatus;
+  dependsOnTaskIds: string[];
+  deliverableSummary: string;
+  qaChecks: Array<{ name: string; passed: boolean; detail: string }>;
+  durationMs: number;
+}
+
+export interface MultiAgentTaskQueueReport {
+  queueId: string;
+  compileUnlocked: boolean;
+  blockedByQa: boolean;
+  blockingReasons: string[];
+  tasks: AgentTaskQueueItem[];
+  logicToQaAudit: {
+    fsmValid: boolean;
+    buildAuditorClean: boolean;
+    qvm13Verified: boolean;
+    logicTestsPassedCount: number;
+    logicTestsTotalCount: number;
+    fuzzBlockedCount: number;
+    zeroBugIntegrityScore: number;
+  };
+  executedAt: string;
+}
+
+export interface MobilePerformancePdfModel {
+  title: string;
+  genre: string;
+  branch: string;
+  targetDevice: string;
+  generatedAt: string;
+  cpuMs: number;
+  gpuMs: number;
+  fps: number;
+  drawCalls: number;
+  triangles: number;
+  memoryBreakdownMb: {
+    textures: number;
+    meshes: number;
+    audio: number;
+    runtime: number;
+    total: number;
+    warningCap: number;
+    hardCap: number;
+  };
+  binaryOptimizationSummary: string[];
+  taskQueueIntegrityLabel: string;
+}
+
+export type MasterSubsystemId = 'gdd_generator' | 'asset_pipeline' | 'logic_agents';
+
+export interface MasterTaskDispatchRecord {
+  taskId: string;
+  subsystem: MasterSubsystemId;
+  agentLabel: string;
+  wave: 1 | 2 | 3;
+  priority: 'critical' | 'high';
+  status: 'completed' | 'auto_repaired' | 'blocked';
+  inputChecksum: string;
+  outputChecksum: string;
+  deliverableSummary: string;
+  durationMs: number;
+}
+
+export interface MasterConsistencyCheck {
+  id: string;
+  modulePair: string;
+  invariant: string;
+  passed: boolean;
+  autoRepaired: boolean;
+  detail: string;
+}
+
+export interface MasterOrchestrationSnapshot {
+  controllerId: string;
+  controllerVersion: 'QOLBU-MASTER-v13.4';
+  status: 'synchronized' | 'repaired' | 'drift_blocked';
+  stateConsistent: boolean;
+  driftDetectedCount: number;
+  driftRepairedCount: number;
+  masterIntegritySeal: string;
+  designTokenHash: string;
+  stateChecksum: string;
+  tasks: MasterTaskDispatchRecord[];
+  consistencyChecks: MasterConsistencyCheck[];
+  blockingReasons: string[];
+  syncedAt: string;
+}
+
+export type MasterSubsystemId = 'gdd_generator' | 'asset_pipeline' | 'logic_agents';
+
+export interface MasterTaskDispatchRecord {
+  taskId: string;
+  subsystem: MasterSubsystemId;
+  agentLabel: string;
+  wave: 1 | 2 | 3;
+  priority: 'critical' | 'high';
+  status: 'completed' | 'auto_repaired' | 'blocked';
+  inputChecksum: string;
+  outputChecksum: string;
+  deliverableSummary: string;
+  durationMs: number;
+}
+
+export interface MasterConsistencyCheck {
+  id: string;
+  modulePair: string;
+  invariant: string;
+  passed: boolean;
+  autoRepaired: boolean;
+  detail: string;
+}
+
+export interface MasterOrchestrationSnapshot {
+  controllerId: string;
+  controllerVersion: 'QOLBU-MASTER-v13.4';
+  status: 'synchronized' | 'repaired' | 'drift_blocked';
+  stateConsistent: boolean;
+  driftDetectedCount: number;
+  driftRepairedCount: number;
+  masterIntegritySeal: string;
+  designTokenHash: string;
+  stateChecksum: string;
+  tasks: MasterTaskDispatchRecord[];
+  consistencyChecks: MasterConsistencyCheck[];
+  blockingReasons: string[];
+  syncedAt: string;
+}
+

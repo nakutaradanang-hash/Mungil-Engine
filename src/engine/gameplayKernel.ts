@@ -3,6 +3,7 @@
  * Adopts patterns from rot.js (seeded Mulberry32 PRNG), Rapier/Collision sweeps (Circle-vs-AABB push-out),
  * Yuka (Attack Token Crowd Pool), and spring damping / quadratic trauma camera shake.
  */
+import type { ArenaLayoutTopology } from './types';
 
 export class SeededPrng {
   private state: number;
@@ -129,4 +130,122 @@ export function advanceTrauma(trauma: number, dt: number, decayPerSec = 2.4): {
   const shakeIntensity = clamped * clamped;
   const nextTrauma = Math.max(0, clamped - decayPerSec * dt);
   return { nextTrauma, shakeIntensity };
+}
+
+export interface ProceduralArenaTopologyCoords {
+  pillarPositions: Array<[number, number]>;
+  shardCoords: Array<[number, number]>;
+  enemyHomes: Array<[number, number]>;
+}
+
+/**
+ * Generates non-overlapping procedural pillar, shard, and enemy home coordinates
+ * from (variationSeed, layoutTopology) while keeping hero spawn (0, 8) and North Gate (0, -11.5) clear.
+ */
+export function computeArenaTopologyCoords(
+  variationSeed = 0x13579bdf,
+  layoutTopology: ArenaLayoutTopology = 'ring_sanctuary'
+): ProceduralArenaTopologyCoords {
+  const rng = new SeededPrng(variationSeed);
+  const angleOffset = (rng.next() - 0.5) * 0.45;
+  const jitter = () => (rng.next() - 0.5) * 1.6;
+
+  const isClearSpot = (x: number, z: number, minRad = 2.9): boolean => {
+    if (Math.hypot(x - 0, z - 8) < minRad) return false;
+    if (Math.hypot(x - 0, z + 11.5) < 3.4) return false;
+    return Math.hypot(x, z) <= 21.2;
+  };
+
+  let rawPillars: Array<[number, number]>;
+  let rawShards: Array<[number, number]>;
+  let enemyHomes: Array<[number, number]>;
+
+  if (layoutTopology === 'voxel_steppes') {
+    rawPillars = [
+      [-6.5, -10.5], [6.5, -10.5],
+      [-6.5, -2.5], [6.5, -2.5],
+      [-6.5, 5.5], [6.5, 5.5],
+      [-14.5, -3.5], [14.5, -3.5],
+    ];
+    rawShards = [
+      [-10.5, 4.5], [10.5, 4.5],
+      [-3.4, 0.5], [3.4, 0.5],
+      [-11.5, -7.5], [11.5, -7.5],
+      [-3.6, -15.2], [3.6, -15.2],
+    ];
+    enemyHomes = [[-10.5, -2], [10.5, -2], [0, -5.5]];
+  } else if (layoutTopology === 'spiral_gauntlet') {
+    rawPillars = Array.from({ length: 8 }, (_, i) => {
+      const ang = angleOffset + i * 2.39996;
+      const rad = 7.5 + i * 1.55;
+      return [Number((Math.cos(ang) * rad).toFixed(2)), Number((Math.sin(ang) * rad).toFixed(2))] as [number, number];
+    });
+    rawShards = Array.from({ length: 8 }, (_, i) => {
+      const ang = angleOffset + 1.15 + i * 2.39996;
+      const rad = 5.2 + i * 1.65;
+      return [Number((Math.cos(ang) * rad).toFixed(2)), Number((Math.sin(ang) * rad).toFixed(2))] as [number, number];
+    });
+    enemyHomes = [[-8.2, -3.4], [8.2, -1.2], [0.8, -5.8]];
+  } else if (layoutTopology === 'isometric_citadel') {
+    rawPillars = [
+      [0, -17.5], [0, 17.5], [-17.5, 0], [17.5, 0],
+      [-9.5, -9.5], [9.5, -9.5], [-9.5, 9.5], [9.5, 9.5],
+    ];
+    rawShards = [
+      [-6.5, 0], [6.5, 0],
+      [0, 12.8], [-5.8, -14.5],
+      [5.8, -14.5], [-13.5, 5.5],
+      [13.5, 5.5], [0, -16.8],
+    ];
+    enemyHomes = [[-6.5, -4.5], [6.5, -4.5], [0, -6.0]];
+  } else {
+    rawPillars = [
+      [-10, -10], [10, -10], [-10, 10], [10, 10],
+      [-18, 0], [18, 0], [0, -18], [0, 18],
+    ];
+    rawShards = [
+      [-6.5, 4.5], [6.5, 4.5],
+      [-13.5, -5.5], [13.5, -5.5],
+      [-5.5, -14.5], [5.5, -14.5],
+      [-15.5, 6.5], [15.5, 6.5],
+    ];
+    enemyHomes = [[-7, -2], [7, -2], [0, -5]];
+  }
+
+  const pillarPositions: Array<[number, number]> = rawPillars.map(([bx, bz], i) => {
+    const px = Number((bx + (i % 2 === 0 ? jitter() : -jitter()) * 0.7).toFixed(2));
+    const pz = Number((bz + jitter() * 0.7).toFixed(2));
+    if (isClearSpot(px, pz, 3.3)) return [px, pz];
+    const pushX = px >= 0 ? Math.max(4.5, px) : Math.min(-4.5, px);
+    return [Number(pushX.toFixed(2)), Number(Math.max(-18.5, Math.min(18.5, pz)).toFixed(2))];
+  });
+
+  const shardCoords: Array<[number, number]> = rawShards.map(([bx, bz], i) => {
+    let sx = Number((bx + jitter() * 0.85).toFixed(2));
+    let sz = Number((bz + jitter() * 0.85).toFixed(2));
+    if (!isClearSpot(sx, sz, 2.8)) {
+      sx = i % 2 === 0 ? -5.8 : 5.8;
+      sz = -2.5 - i * 1.4;
+    }
+    for (const [px, pz] of pillarPositions) {
+      const dx = sx - px;
+      const dz = sz - pz;
+      const d = Math.hypot(dx, dz);
+      if (d < 2.35) {
+        const ang = d > 0.01 ? Math.atan2(dz, dx) : i * 0.9;
+        sx = Number((px + Math.cos(ang) * 2.6).toFixed(2));
+        sz = Number((pz + Math.sin(ang) * 2.6).toFixed(2));
+      }
+    }
+    return [sx, sz];
+  });
+
+  return {
+    pillarPositions,
+    shardCoords,
+    enemyHomes: enemyHomes.map(([ex, ez]) => [
+      Number((ex + jitter() * 0.45).toFixed(2)),
+      Number((ez + jitter() * 0.45).toFixed(2)),
+    ]),
+  };
 }

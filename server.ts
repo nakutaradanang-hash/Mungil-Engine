@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
+import crypto from 'node:crypto';
 import { createServer as createHttpServer } from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -18,14 +19,35 @@ import {
   updateTicketStatusRecord,
   upsertProjectRecord,
 } from './src/db/users.ts';
+import {
+  MUNGIL_ECOSYSTEM_CONNECTORS,
+  getLocalAiSelfLearningState,
+  recordLocalAiArmOutcome,
+  runLocalAiSelfLearningCycle,
+  synthesizeLocalFreeTierAi,
+} from './src/engine/localAiEngine.ts';
+import type { LocalAiTaxonomyCategory } from './src/engine/types.ts';
 import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
 
 const ALLOWED_TICKET_STATUSES = new Set(['open', 'in_progress', 'resolved']);
 const ALLOWED_TICKET_PRIORITIES = new Set(['critical', 'high', 'medium', 'low']);
 const ALLOWED_BUILD_STATUSES = new Set(['passed', 'failed', 'warning']);
 const ALLOWED_TTS_VOICES = new Set(['Kore', 'Aoede', 'Puck', 'Charon', 'Fenrir']);
+const ALLOWED_AUDIO_MIMES = new Set(['audio/webm', 'audio/mp4', 'audio/mpeg', 'audio/wav', 'audio/ogg', 'audio/flac']);
+const ALLOWED_MEDIA_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'video/mp4', 'video/webm']);
+const MAX_MEDIA_BASE64_CHARS = 10_000_000;
 const clampStr = (val: unknown, maxLen: number, fallback = ''): string =>
   typeof val === 'string' ? val.trim().slice(0, maxLen) : fallback;
+const sanitizeJsonObjectStr = (val: unknown, maxLen = 200_000): string | null => {
+  const str = typeof val === 'string' ? val.trim() : '';
+  if (!str || str.length > maxLen) return null;
+  try {
+    const parsed = JSON.parse(str);
+    return parsed && typeof parsed === 'object' ? str : null;
+  } catch {
+    return null;
+  }
+};
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -63,6 +85,11 @@ function pcm16ToWavBase64(pcmBase64: string, sampleRate = 24000, channels = 1): 
 }
 
 const app = express();
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'same-origin');
+  next();
+});
 app.use(express.json({ limit: '16mb' }));
 
 app.get('/api/health', (_req, res) => {
@@ -74,6 +101,36 @@ app.get('/api/health', (_req, res) => {
   });
 });
 
+const ALLOWED_LOCAL_AI_CATEGORIES = new Set<LocalAiTaxonomyCategory>([
+  'human_character',
+  'creature_nature',
+  'world_terrain',
+  'audio_music_sfx',
+  'shader_texture',
+  'logic_physics',
+  'web_mobile_ui',
+]);
+
+app.get('/api/ai/connectors', (_req, res) => {
+  return res.json({
+    ok: true,
+    plugin: 'mungil-engine-unified-bridge-v13',
+    count: MUNGIL_ECOSYSTEM_CONNECTORS.length,
+    connectors: MUNGIL_ECOSYSTEM_CONNECTORS,
+  });
+});
+
+app.post('/api/ai/local-synthesize', (req, res) => {
+  const prompt = clampStr(req.body?.prompt, 2400);
+  if (!prompt) {
+    return res.status(400).json({ error: 'Prompt is required.' });
+  }
+  const rawCategory = clampStr(req.body?.category, 64) as LocalAiTaxonomyCategory;
+  const category = ALLOWED_LOCAL_AI_CATEGORIES.has(rawCategory) ? rawCategory : undefined;
+  const result = synthesizeLocalFreeTierAi(prompt, category);
+  return res.json({ ok: true, result });
+});
+
 // ─── AI Blueprint Generator (Gemini 4 Hydrogen + ThinkingLevel.HIGH + Schema) ───
 app.post('/api/ai/generate-blueprint', async (req, res) => {
   const ai = getAiClient();
@@ -83,7 +140,11 @@ app.post('/api/ai/generate-blueprint', async (req, res) => {
     return res.status(400).json({ error: 'Prompt is required.' });
   }
   if (!ai) {
-    return res.status(503).json({ error: 'AI service key not configured on server.' });
+    return res.json({
+      localFallback: true,
+      model: 'mungil-local-ai-v13',
+      localSynthesis: synthesizeLocalFreeTierAi(prompt),
+    });
   }
 
   try {
@@ -137,6 +198,9 @@ Respond strictly in JSON matching the schema.`,
                   type: Type.STRING,
                   enum: ['3d_pbr', '2.5d_isometric', 'pseudo_3d', '2d_flat'],
                 },
+                skyHex: { type: Type.STRING },
+                groundHex: { type: Type.STRING },
+                accentHex: { type: Type.STRING },
                 moveSpeed: { type: Type.NUMBER },
                 enemySpeed: { type: Type.NUMBER },
                 shardCount: { type: Type.NUMBER },
@@ -175,9 +239,38 @@ Respond strictly in JSON matching the schema.`,
     const parsed = JSON.parse(response.text || '{}');
     return res.json({ blueprint: parsed, model: 'gemini-4-hydrogen' });
   } catch (error) {
-    console.error('Blueprint generation failed:', error);
-    return res.status(502).json({ error: 'Unable to reach AI blueprint generator.' });
+    console.warn('Blueprint upstream fallback to Mungil Local AI:', error instanceof Error ? error.message : error);
+    return res.json({
+      localFallback: true,
+      model: 'mungil-local-ai-v13',
+      localSynthesis: synthesizeLocalFreeTierAi(prompt),
+    });
   }
+});
+
+// ─── Self-Learning & Self-Developing Local AI Core Routes ───
+app.get('/api/ai/local-learn', (_req, res) => {
+  return res.json({ ok: true, state: getLocalAiSelfLearningState() });
+});
+
+app.post('/api/ai/local-learn', (req, res) => {
+  const action = clampStr(req.body?.action, 32, 'evolve');
+  if (action === 'feedback') {
+    const armId = clampStr(req.body?.armId, 64, 'arm_ring_amber');
+    const rawReward = Number(req.body?.reward);
+    const reward = Number.isFinite(rawReward) ? Math.min(1, Math.max(0, rawReward)) : 0.85;
+    const next = recordLocalAiArmOutcome(armId, reward);
+    return res.json({ ok: true, state: next });
+  }
+
+  const title = clampStr(req.body?.title, 96);
+  const summary = clampStr(req.body?.summary, 220);
+  const domain = clampStr(req.body?.domain, 32, 'custom_research');
+  const sourceUrl = clampStr(req.body?.sourceUrl, 200);
+  const result = runLocalAiSelfLearningCycle(
+    title && summary ? { title, summary, domain, sourceUrl } : undefined
+  );
+  return res.json({ ok: true, ...result });
 });
 
 // ─── AI Studio Director Chat (Gemini 4 Hydrogen / 3.1 Flash Lite + Google Search) ───
@@ -202,7 +295,7 @@ app.post('/api/ai/chat', async (req, res) => {
     const contents = [
       ...history.slice(-10).map((turn: { role?: string; text?: string }) => ({
         role: turn.role === 'model' ? 'model' : 'user',
-        parts: [{ text: String(turn.text || '') }],
+        parts: [{ text: clampStr(turn.text, 2000) }],
       })),
       { role: 'user', parts: [{ text: message }] },
     ];
@@ -282,10 +375,16 @@ app.post('/api/ai/tts', async (req, res) => {
 // ─── Audio Transcription (Gemini 3.5 Transcribe) ───
 app.post('/api/ai/transcribe', async (req, res) => {
   const ai = getAiClient();
-  const audioBase64 = typeof req.body?.audioBase64 === 'string' ? req.body.audioBase64 : '';
-  const mimeType = typeof req.body?.mimeType === 'string' ? req.body.mimeType : 'audio/webm';
+  const audioBase64 = typeof req.body?.audioBase64 === 'string' ? req.body.audioBase64.trim() : '';
+  const rawMime = clampStr(req.body?.mimeType, 64, 'audio/webm').split(';')[0].toLowerCase();
+  const mimeType = ALLOWED_AUDIO_MIMES.has(rawMime) ? rawMime : null;
 
-  if (!audioBase64) return res.status(400).json({ error: 'Audio payload is required.' });
+  if (!audioBase64 || audioBase64.length > MAX_MEDIA_BASE64_CHARS) {
+    return res.status(400).json({ error: 'Valid audio payload (<= 10MB base64) is required.' });
+  }
+  if (!mimeType) {
+    return res.status(400).json({ error: 'Unsupported audio MIME type.' });
+  }
   if (!ai) return res.status(503).json({ error: 'AI service key not configured on server.' });
 
   try {
@@ -311,14 +410,19 @@ app.post('/api/ai/transcribe', async (req, res) => {
 // ─── Multimodal Media & Style Inspector (Gemini 4 Hydrogen) ───
 app.post('/api/ai/analyze-media', async (req, res) => {
   const ai = getAiClient();
-  const dataBase64 = typeof req.body?.dataBase64 === 'string' ? req.body.dataBase64 : '';
-  const mimeType = typeof req.body?.mimeType === 'string' ? req.body.mimeType : 'image/png';
+  const dataBase64 = typeof req.body?.dataBase64 === 'string' ? req.body.dataBase64.trim() : '';
+  const rawMime = clampStr(req.body?.mimeType, 64, 'image/png').split(';')[0].toLowerCase();
+  const mimeType = ALLOWED_MEDIA_MIMES.has(rawMime) ? rawMime : null;
   const goal =
-    typeof req.body?.goal === 'string' && req.body.goal.trim()
-      ? req.body.goal.trim()
-      : 'Analyze silhouette readability, color palette (60-30-10), lighting contrast, and Itel A70 mobile optimization notes.';
+    clampStr(req.body?.goal, 1000) ||
+    'Analyze silhouette readability, color palette (60-30-10), lighting contrast, and Itel A70 mobile optimization notes.';
 
-  if (!dataBase64) return res.status(400).json({ error: 'Media payload is required.' });
+  if (!dataBase64 || dataBase64.length > MAX_MEDIA_BASE64_CHARS) {
+    return res.status(400).json({ error: 'Valid media payload (<= 10MB base64) is required.' });
+  }
+  if (!mimeType) {
+    return res.status(400).json({ error: 'Unsupported media MIME type.' });
+  }
   if (!ai) return res.status(503).json({ error: 'AI service key not configured on server.' });
 
   try {
@@ -366,29 +470,41 @@ app.post('/api/db/projects', requireAuth, async (req: AuthRequest, res) => {
     if (!uid) return res.status(401).json({ error: 'Invalid user token.' });
     const dbUser = await getOrCreateUser(uid, email, req.user?.name);
 
-    const { id, title, genre, platform, prompt, gddJson, styleBibleJson, stateMachineJson, techDocsMd, activeBranch } =
-      req.body ?? {};
+    const rawBody = req.body ?? {};
+    const title = clampStr(rawBody.title, 160);
+    const prompt = clampStr(rawBody.prompt, 3000);
     if (!title || !prompt) {
       return res.status(400).json({ error: 'Project title and prompt are required.' });
     }
-    if (id !== undefined) {
-      const existing = await getProjectDetails(Number(id));
+    const rawId = rawBody.id;
+    let projectId: number | undefined;
+    if (rawId !== undefined && rawId !== null) {
+      const parsedId = Number(rawId);
+      if (!Number.isInteger(parsedId) || parsedId <= 0) {
+        return res.status(400).json({ error: 'Invalid project ID.' });
+      }
+      const existing = await getProjectDetails(parsedId);
       if (existing && existing.project.userId !== dbUser.id) {
         return res.status(403).json({ error: 'Access denied for this project.' });
       }
+      projectId = parsedId;
     }
 
+    const gddJson = sanitizeJsonObjectStr(rawBody.gddJson) ?? '{}';
+    const styleBibleJson = sanitizeJsonObjectStr(rawBody.styleBibleJson) ?? '{}';
+    const stateMachineJson = sanitizeJsonObjectStr(rawBody.stateMachineJson) ?? '{}';
+
     const saved = await upsertProjectRecord(dbUser.id, {
-      id: typeof id === 'number' ? id : undefined,
-      title: String(title),
-      genre: String(genre || 'Action'),
-      platform: String(platform || 'Android APK/AAB · Web PWA'),
-      prompt: String(prompt),
-      gddJson: String(gddJson || '{}'),
-      styleBibleJson: String(styleBibleJson || '{}'),
-      stateMachineJson: String(stateMachineJson || '{}'),
-      techDocsMd: String(techDocsMd || ''),
-      activeBranch: String(activeBranch || 'main'),
+      id: projectId,
+      title,
+      genre: clampStr(rawBody.genre, 80, 'Action'),
+      platform: clampStr(rawBody.platform, 120, 'Android APK/AAB · Web PWA'),
+      prompt,
+      gddJson,
+      styleBibleJson,
+      stateMachineJson,
+      techDocsMd: clampStr(rawBody.techDocsMd, 100_000),
+      activeBranch: clampStr(rawBody.activeBranch, 64, 'main'),
     });
 
     return res.json({ project: saved });
@@ -517,13 +633,14 @@ app.post('/api/db/commits', requireAuth, async (req: AuthRequest, res) => {
     if (!details || details.project.userId !== dbUser.id) {
       return res.status(403).json({ error: 'Project not found or access denied.' });
     }
+    const fallbackHash = crypto.randomBytes(4).toString('hex');
     const row = await insertCommitRecord({
       projectId,
-      branch: String(req.body.branch || 'main'),
-      hash: String(req.body.hash || Math.random().toString(16).slice(2, 9)),
-      author: String(req.body.author || dbUser.displayName),
-      message: String(req.body.message || 'Sync project snapshot'),
-      diffSummary: String(req.body.diffSummary || 'Updated GDD, Style Bible, and FSM'),
+      branch: clampStr(req.body?.branch, 64, 'main'),
+      hash: clampStr(req.body?.hash, 32, fallbackHash),
+      author: clampStr(req.body?.author, 80, dbUser.displayName),
+      message: clampStr(req.body?.message, 240, 'Sync project snapshot'),
+      diffSummary: clampStr(req.body?.diffSummary, 500, 'Updated GDD, Style Bible, and FSM'),
     });
     return res.json({ commit: row });
   } catch (error) {
@@ -622,13 +739,21 @@ async function startServer() {
 
       ws.on('message', (raw: Buffer | string) => {
         try {
-          const parsed = JSON.parse(raw.toString()) as { type?: string; data?: string; text?: string };
-          if (parsed.type === 'audio' && parsed.data) {
+          const byteLen = typeof raw === 'string' ? Buffer.byteLength(raw) : raw.length;
+          if (byteLen > 1024 * 1024) {
+            ws.close(1009, 'Payload too large');
+            return;
+          }
+          const parsed = JSON.parse(raw.toString()) as { type?: string; data?: unknown; text?: unknown };
+          if (parsed.type === 'audio' && typeof parsed.data === 'string' && parsed.data.length > 0 && parsed.data.length <= 512_000) {
             connectedSession.sendRealtimeInput({
               audio: { data: parsed.data, mimeType: 'audio/pcm;rate=16000' },
             });
-          } else if (parsed.type === 'text' && parsed.text) {
-            connectedSession.sendClientContent({ turns: parsed.text, turnComplete: true });
+          } else if (parsed.type === 'text' && typeof parsed.text === 'string') {
+            const safeText = parsed.text.trim().slice(0, 4000);
+            if (safeText) {
+              connectedSession.sendClientContent({ turns: safeText, turnComplete: true });
+            }
           }
         } catch {
           // Ignore malformed frame

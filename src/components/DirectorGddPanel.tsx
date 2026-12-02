@@ -19,12 +19,35 @@ import {
   Users,
   Zap,
 } from 'lucide-react';
-import { downloadTextFile, sanitizeSlug } from '../engine/ioUtils';
-import { buildMultiAgentArchitectureBlueprint, generatePlayableHtml5Export } from '../engine/studioPipeline';
+import { Cpu, Layers, Plug } from 'lucide-react';
+import { downloadDataUrl, downloadTextFile, sanitizeSlug } from '../engine/ioUtils';
+import {
+  MUNGIL_ECOSYSTEM_CONNECTORS,
+  buildConnectorSyncPayload,
+  getLocalAiSelfLearningState,
+  runLocalAiSelfLearningCycle,
+  runUnifiedOrchestrationStateMachine,
+  synthesizeLocalFreeTierAi,
+} from '../engine/localAiEngine';
+import {
+  generateSpriteAtlas512,
+  renderPixelSpriteBuffer,
+  renderSurfaceToHtmlCanvas,
+} from '../engine/pixelSpriteEngine';
+import { runMasterOrchestrationController } from '../engine/masterOrchestrator';
+import {
+  buildMultiAgentArchitectureBlueprint,
+  generatePlayableHtml5Export,
+  runMultiAgentTaskQueuePipeline,
+} from '../engine/studioPipeline';
 import type {
   AudioScaleId,
+  CreativeSpecVariant,
+  EcosystemConnectorId,
   GameRuntimeConfig,
+  MasterOrchestrationSnapshot,
   ProjectionMode,
+  SpritePoseKind,
   StudioProjectState,
   StudioTriadRole,
 } from '../engine/types';
@@ -35,6 +58,7 @@ interface DirectorGddPanelProps {
   onProjectionChange: (mode: ProjectionMode) => void;
   onUpdateRuntimeConfig?: (next: GameRuntimeConfig) => void;
   onGenerateFromPrompt: (prompt: string, customTitle?: string) => Promise<void>;
+  onSelectPromptVariant?: (variant: CreativeSpecVariant) => void;
   onToggleAgentApproval: (agentId: string) => void;
   onSyncRound: () => void;
   onRunAll18Agents: () => void;
@@ -74,6 +98,7 @@ export const DirectorGddPanel: React.FC<DirectorGddPanelProps> = ({
   onProjectionChange,
   onUpdateRuntimeConfig,
   onGenerateFromPrompt,
+  onSelectPromptVariant,
   onToggleAgentApproval,
   onSyncRound,
   onRunAll18Agents,
@@ -93,16 +118,74 @@ export const DirectorGddPanel: React.FC<DirectorGddPanelProps> = ({
   const [recording, setRecording] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
   const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [selectedConnectorId, setSelectedConnectorId] = useState<EcosystemConnectorId>('figma');
+  const [localAiQuery, setLocalAiQuery] = useState('');
+  const [curateRefTitle, setCurateRefTitle] = useState('');
+  const [learningState, setLearningState] = useState(() => getLocalAiSelfLearningState());
+  const [spriteAnimKind, setSpriteAnimKind] = useState<SpritePoseKind>('idle');
+  const [spriteFrameIdx, setSpriteFrameIdx] = useState(0);
+  const [manualMasterSnapshot, setManualMasterSnapshot] = useState<MasterOrchestrationSnapshot | null>(null);
+  const spriteCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
 
   useEffect(() => {
     setPromptInput(project.brief.prompt);
     setTitleInput(project.brief.title);
+    setLearningState(getLocalAiSelfLearningState());
+    setManualMasterSnapshot(null);
   }, [project.brief.prompt, project.brief.title]);
 
   const playableHtml = useMemo(() => generatePlayableHtml5Export(project), [project]);
   const blueprint = useMemo(() => buildMultiAgentArchitectureBlueprint(project), [project]);
+  const taskQueue = useMemo(
+    () => project.taskQueueReport ?? runMultiAgentTaskQueuePipeline(project),
+    [project]
+  );
+  const masterSnapshot = useMemo(
+    () =>
+      manualMasterSnapshot ??
+      project.masterSnapshot ??
+      runMasterOrchestrationController(project, { allowAutoRepair: true }).snapshot,
+    [manualMasterSnapshot, project]
+  );
+  const fallbackUnified = useMemo(
+    () =>
+      project.unifiedOrchestration && project.layerDispatch
+        ? {
+            orchestrationState: project.unifiedOrchestration,
+            layerDispatch: project.layerDispatch,
+          }
+        : runUnifiedOrchestrationStateMachine(project),
+    [project]
+  );
+  const spriteAtlas = useMemo(
+    () =>
+      generateSpriteAtlas512(project.spriteBrief ?? project.brief.prompt, {
+        styleBible: project.styleBible,
+      }),
+    [project.spriteBrief, project.brief.prompt, project.styleBible]
+  );
+  const connectorSync = useMemo(
+    () => buildConnectorSyncPayload(selectedConnectorId, project),
+    [selectedConnectorId, project]
+  );
+  const localAiResult = useMemo(
+    () => synthesizeLocalFreeTierAi(localAiQuery.trim() || project.brief.prompt),
+    [localAiQuery, project.brief.prompt, learningState.cycleCount]
+  );
+
+  useEffect(() => {
+    const canvas = spriteCanvasRef.current;
+    if (!canvas) return;
+    const totalFrames = spriteAnimKind === 'idle' ? 2 : spriteAnimKind === 'attack' ? 3 : 4;
+    const { surface } = renderPixelSpriteBuffer(spriteAtlas.brief, {
+      animKind: spriteAnimKind,
+      frameIndex: spriteFrameIdx % totalFrames,
+      totalFrames,
+    });
+    renderSurfaceToHtmlCanvas(surface, canvas);
+  }, [spriteAtlas.brief, spriteAnimKind, spriteFrameIdx]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -263,13 +346,52 @@ export const DirectorGddPanel: React.FC<DirectorGddPanelProps> = ({
               <button
                 type="submit"
                 disabled={isGenerating}
+                data-testid="run-aaa-pipeline-btn"
                 className="inline-flex h-10 items-center gap-2 whitespace-nowrap shrink-0 rounded-xl bg-amber-500 px-5 text-xs font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-60"
               >
                 <Sparkles className="h-3.5 w-3.5" />
                 {isGenerating ? 'Synthesizing...' : 'Run AAA Pipeline'}
               </button>
+              <button
+                type="button"
+                disabled={isGenerating}
+                data-testid="regenerate-variant-btn"
+                onClick={() => void onGenerateFromPrompt(promptInput, undefined)}
+                title="Generate a fresh non-identical game topology, seed, palette hue & physics from the same prompt"
+                className="inline-flex h-10 items-center gap-1.5 whitespace-nowrap shrink-0 rounded-xl border border-amber-500/50 bg-amber-500/12 px-3.5 text-xs font-semibold text-amber-700 dark:text-amber-300 hover:bg-amber-500/20 disabled:opacity-60"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                Fresh Variant
+              </button>
             </div>
           </div>
+        </div>
+
+        <div
+          data-testid="active-variation-strip"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 px-3 py-2 font-mono text-[11px]"
+        >
+          <span className="text-slate-600 dark:text-slate-300">
+            Variation Seed:{' '}
+            <strong className="text-amber-600 dark:text-amber-400 tabular-nums">
+              0x{(project.runtimeConfig.variationSeed ?? 0x13579bdf).toString(16).toUpperCase()}
+            </strong>{' '}
+            · Topology:{' '}
+            <strong className="text-sky-600 dark:text-sky-400">
+              {(project.runtimeConfig.layoutTopology ?? 'ring_sanctuary').replace(/_/g, ' ')}
+            </strong>{' '}
+            · Camera:{' '}
+            <strong data-testid="strip-camera-preset" className="text-indigo-600 dark:text-indigo-400">
+              {project.runtimeConfig.cameraPreset ?? 'third_person'}
+            </strong>{' '}
+            · Biome:{' '}
+            <strong data-testid="strip-scene-biome" className="text-teal-600 dark:text-teal-400">
+              {project.runtimeConfig.sceneBiome ?? 'sanctuary_obsidian'}
+            </strong>
+          </span>
+          <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
+            {project.runtimeConfig.variationTag ?? 'Adaptive Seed'} · Move {project.runtimeConfig.moveSpeed} m/s · {project.runtimeConfig.audioTempoBpm} BPM
+          </span>
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -545,6 +667,78 @@ export const DirectorGddPanel: React.FC<DirectorGddPanelProps> = ({
         </div>
       </div>
 
+      {/* GameSpec v2 Creative Soul, Sacred Rules & 3-Variant Interpretation Switcher */}
+      {project.creativeSpec && (
+        <div
+          data-testid="creative-spec-v2-card"
+          className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-4 space-y-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="font-mono text-[11px] uppercase text-amber-600 dark:text-amber-400">
+                GameSpec v2 · Creative Soul, Sacred Rules &amp; Mobile Compromises
+              </div>
+              <div className="text-xs text-slate-600 dark:text-slate-300">
+                Protagonist: <span className="font-semibold text-slate-900 dark:text-white">{project.creativeSpec.protagonistName}</span> · Soul Score:{' '}
+                <span data-testid="creative-soul-score" className="font-mono font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
+                  {project.creativeSpec.soulScore}/100
+                </span>{' '}
+                · Genres: <span className="font-mono">{project.creativeSpec.genresDetected.join(', ')}</span>
+              </div>
+            </div>
+            {onSelectPromptVariant && (
+              <div className="flex items-center gap-1.5" role="group" aria-label="GameSpec Interpretation Variant">
+                {(['balanced', 'wild', 'safe'] as const).map((variant) => {
+                  const active = project.creativeSpec?.variant === variant;
+                  return (
+                    <button
+                      key={variant}
+                      type="button"
+                      data-testid={`variant-btn-${variant}`}
+                      onClick={() => onSelectPromptVariant(variant)}
+                      className={`h-8 rounded-lg px-3 text-xs font-semibold capitalize whitespace-nowrap shrink-0 ${
+                        active
+                          ? 'bg-amber-500 text-slate-950'
+                          : 'border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-300 hover:border-amber-500'
+                      }`}
+                    >
+                      {variant}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3 space-y-1">
+              <div className="font-mono text-[11px] uppercase text-amber-600 dark:text-amber-400">
+                Sacred Rules ({project.creativeSpec.sacredRules.length})
+              </div>
+              <p className="text-slate-700 dark:text-slate-200 leading-snug">
+                {project.creativeSpec.sacredRules.join(' · ')}
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3 space-y-1">
+              <div className="font-mono text-[11px] uppercase text-sky-600 dark:text-sky-400">
+                Quoted Dialogue Hook
+              </div>
+              <p className="text-slate-700 dark:text-slate-200 italic leading-snug">
+                &ldquo;{project.creativeSpec.quotedDialogues[0]}&rdquo;
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3 space-y-1">
+              <div className="font-mono text-[11px] uppercase text-emerald-600 dark:text-emerald-400">
+                Itel A70 Compromise Guard
+              </div>
+              <p className="text-slate-700 dark:text-slate-200 leading-snug">
+                {project.creativeSpec.technicalCompromises[0]}
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Event-Driven 4-Agent Synchronized Feedback Loop */}
       {orch && (
         <div
@@ -623,6 +817,237 @@ export const DirectorGddPanel: React.FC<DirectorGddPanelProps> = ({
           )}
         </div>
       )}
+
+      {/* Formal Multi-Agent Handoff State Machine & Protocol Gate */}
+      {project.handoffReport && (
+        <div
+          data-testid="handoff-state-machine-card"
+          className={`rounded-2xl border p-4 space-y-3 ${
+            project.handoffReport.buildBlocked
+              ? 'border-rose-500/60 bg-rose-500/5'
+              : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/90'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="font-mono text-[11px] uppercase text-amber-600 dark:text-amber-400">
+                {project.handoffReport.protocolVersion} · Multi-Agent Handoff State Machine (GDD → Asset → Code)
+              </div>
+              <div className="text-xs text-slate-600 dark:text-slate-300 font-mono">
+                Correlation <span className="font-bold text-slate-900 dark:text-white">{project.handoffReport.correlationId}</span> · Repairs{' '}
+                <span className="tabular-nums font-bold">
+                  {project.handoffReport.repairAttempts}/{project.handoffReport.maxRepairAttempts}
+                </span>
+              </div>
+            </div>
+            <span
+              data-testid="handoff-terminal-state"
+              className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 font-mono text-[11px] font-bold ${
+                project.handoffReport.buildBlocked
+                  ? 'border border-rose-500/50 bg-rose-500/15 text-rose-500'
+                  : 'border border-emerald-500/40 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+              }`}
+            >
+              {project.handoffReport.currentState}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
+            {project.handoffReport.stateTrace.map((st, idx) => (
+              <React.Fragment key={`${st}-${idx}`}>
+                <span
+                  className={`rounded px-2 py-0.5 border ${
+                    st === 'BUILD_BLOCKED'
+                      ? 'border-rose-500/60 bg-rose-500/15 text-rose-500 font-bold'
+                      : st === 'BUILD_READY'
+                        ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-bold'
+                        : st === 'FEEDBACK_REPAIR'
+                          ? 'border-sky-500/50 bg-sky-500/15 text-sky-500'
+                          : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  {st}
+                </span>
+                {idx < project.handoffReport!.stateTrace.length - 1 && (
+                  <span className="text-slate-400">→</span>
+                )}
+              </React.Fragment>
+            ))}
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+            {project.handoffReport.stages.map((stage) => (
+              <div
+                key={stage.stage}
+                className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3 space-y-1.5"
+              >
+                <div className="flex items-center justify-between font-mono text-[11px]">
+                  <span className="font-bold text-slate-900 dark:text-white">{stage.stage} Handoff</span>
+                  <span
+                    className={`uppercase font-bold ${
+                      stage.status === 'blocked'
+                        ? 'text-rose-500'
+                        : stage.status === 'repaired'
+                          ? 'text-sky-500'
+                          : 'text-emerald-600 dark:text-emerald-400'
+                    }`}
+                  >
+                    {stage.status}
+                  </span>
+                </div>
+                <div className="font-mono text-[10px] text-slate-500">
+                  Contract {stage.contractHash} · {stage.durationMs}ms
+                </div>
+                <div className="space-y-1">
+                  {stage.checks.map((chk) => (
+                    <div key={chk.id} className="text-[11px] flex items-start gap-1.5">
+                      <span className={chk.passed ? 'text-emerald-500 font-bold' : 'text-rose-500 font-bold'}>
+                        {chk.passed ? 'PASS' : 'FAIL'}
+                      </span>
+                      <span className="text-slate-700 dark:text-slate-300 leading-snug">{chk.label}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {project.handoffReport.buildBlocked && project.handoffReport.blockingReasons.length > 0 && (
+            <div
+              data-testid="handoff-blocking-alert"
+              className="rounded-xl border border-rose-500/50 bg-rose-500/10 p-3 text-xs text-rose-700 dark:text-rose-300 space-y-1"
+            >
+              <div className="font-mono text-[11px] font-bold uppercase">Build Progression Blocked</div>
+              {project.handoffReport.blockingReasons.map((reason, idx) => (
+                <div key={idx}>{reason}</div>
+              ))}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px] font-mono text-slate-500">
+            <span className="font-semibold text-slate-700 dark:text-slate-300">Protocol Envelopes:</span>
+            {project.handoffReport.envelopes.map((env) => (
+              <span
+                key={env.messageId}
+                className="rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 px-2 py-0.5"
+              >
+                #{env.sequence} {env.fromAgent}→{env.toAgent} [{env.messageType}]
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Pixel Sprite Drawing Engine v6 Live Preview (Generated Directly from Director Prompt) */}
+      <div
+        data-testid="director-sprite-v6-card"
+        className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-4 space-y-3"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="font-mono text-[11px] uppercase text-amber-600 dark:text-amber-400">
+              Pixel Sprite Drawing Engine v6 · Loomis Proportions · Hue-Shifted 5-Tone Alpha RGBA
+            </div>
+            <div className="text-xs text-slate-600 dark:text-slate-300">
+              {spriteAtlas.brief.style.replace('_', ' ')} ({spriteAtlas.frameSize}px) · {spriteAtlas.brief.faceShape} face · {spriteAtlas.brief.expression.replace('_', ' ')} · {spriteAtlas.frames.length} Atlas Frames (512×512)
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(['idle', 'walk', 'attack'] as const).map((anim) => (
+              <button
+                key={anim}
+                type="button"
+                onClick={() => {
+                  setSpriteAnimKind(anim);
+                  setSpriteFrameIdx((idx) => idx + 1);
+                }}
+                className={`h-8 rounded-lg px-2.5 text-xs font-semibold capitalize whitespace-nowrap shrink-0 ${
+                  spriteAnimKind === anim
+                    ? 'bg-amber-500 text-slate-950'
+                    : 'border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300'
+                }`}
+              >
+                {anim}
+              </button>
+            ))}
+            {spriteAtlas.previewDataUrlPng && (
+              <button
+                type="button"
+                onClick={() =>
+                  downloadDataUrl(
+                    spriteAtlas.previewDataUrlPng,
+                    `${sanitizeSlug(project.brief.title)}-sprite-${spriteAtlas.frameSize}px.png`
+                  )
+                }
+                className="inline-flex h-8 items-center gap-1 whitespace-nowrap shrink-0 rounded-lg border border-slate-300 dark:border-slate-700 px-2.5 text-xs font-semibold text-slate-800 dark:text-slate-100"
+              >
+                <Download className="h-3.5 w-3.5" />
+                PNG
+              </button>
+            )}
+            {spriteAtlas.atlasDataUrlWebp && (
+              <button
+                type="button"
+                onClick={() =>
+                  downloadDataUrl(
+                    spriteAtlas.atlasDataUrlWebp,
+                    `${sanitizeSlug(project.brief.title)}-atlas-512.webp`
+                  )
+                }
+                className="inline-flex h-8 items-center gap-1 whitespace-nowrap shrink-0 rounded-lg border border-slate-300 dark:border-slate-700 px-2.5 text-xs font-semibold text-slate-800 dark:text-slate-100"
+              >
+                <Download className="h-3.5 w-3.5" />
+                Atlas WebP
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-center">
+          <div className="lg:col-span-3 flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-800 bg-[repeating-conic-gradient(#1e293b_0%_25%,#0f172a_0%_50%)] [background-size:16px_16px] p-3">
+            <canvas
+              ref={spriteCanvasRef}
+              data-testid="director-sprite-canvas"
+              className="h-32 w-32"
+              style={{ imageRendering: 'pixelated' }}
+            />
+          </div>
+          <div className="lg:col-span-9 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3 space-y-1">
+              <div className="font-mono text-[11px] uppercase text-amber-600 dark:text-amber-400">Drawing Brief</div>
+              <div className="text-slate-800 dark:text-slate-200 font-medium">
+                {spriteAtlas.brief.ageYears}y · {spriteAtlas.brief.gender} · {spriteAtlas.brief.headUnitsRatio}:1 Head Ratio
+              </div>
+              <div className="text-slate-600 dark:text-slate-400">
+                Eyes: {spriteAtlas.brief.eyeColorName} · Hair: {spriteAtlas.brief.hairStyle.replace('_', ' ')} ({spriteAtlas.brief.hairColorName})
+              </div>
+              <div className="text-slate-600 dark:text-slate-400 truncate">
+                Outfit: {spriteAtlas.brief.outfitDescription}
+              </div>
+            </div>
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3 space-y-1">
+              <div className="font-mono text-[11px] uppercase text-emerald-600 dark:text-emerald-400">
+                Artist Checks ({spriteAtlas.validation.checks.filter((c) => c.passed).length}/{spriteAtlas.validation.checks.length})
+              </div>
+              {spriteAtlas.validation.checks.slice(0, 3).map((chk) => (
+                <div key={chk.id} className="text-[11px] text-slate-700 dark:text-slate-300 truncate">
+                  {chk.passed ? 'OK' : 'FIX'} · {chk.label}
+                </div>
+              ))}
+            </div>
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3 space-y-1">
+              <div className="font-mono text-[11px] uppercase text-sky-600 dark:text-sky-400">
+                Auto-Filled Defaults ({spriteAtlas.brief.compromises.length})
+              </div>
+              <div className="text-[11px] text-slate-600 dark:text-slate-400 leading-snug">
+                {spriteAtlas.brief.compromises.length > 0
+                  ? spriteAtlas.brief.compromises.slice(0, 2).join(' ')
+                  : 'All facial, hair, outfit & pose tokens matched directly from prompt.'}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
 
       {/* Triad Orchestration Spotlight: Creative Director · Art Lead · Lead Engineer */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
@@ -787,6 +1212,109 @@ export const DirectorGddPanel: React.FC<DirectorGddPanelProps> = ({
       {/* Multi-Agent Architectural Blueprint & Event-Driven Sync Protocol */}
       {activeDocTab === 'blueprint' && (
         <div data-testid="multi-agent-blueprint-view" className="space-y-5">
+          {/* Master Orchestration Controller (GDD Generator · Asset Pipeline · Logic Agents) */}
+          <div
+            data-testid="master-orchestrator-card"
+            className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-5 space-y-4"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <p className="font-mono text-xs uppercase text-amber-600 dark:text-amber-400">
+                  {masterSnapshot.controllerVersion} · Integrity Seal {masterSnapshot.masterIntegritySeal} ·{' '}
+                  {masterSnapshot.status === 'synchronized'
+                    ? 'SYNCHRONIZED'
+                    : masterSnapshot.status === 'repaired'
+                      ? 'REPAIRED'
+                      : 'DRIFT BLOCKED'}
+                </p>
+                <h3 className="font-display text-base font-semibold text-slate-900 dark:text-white">
+                  Master Orchestration Controller — Cross-Module State Integrity
+                </h3>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                  Tokens {masterSnapshot.designTokenHash} · FSM {masterSnapshot.stateChecksum}
+                </span>
+                <button
+                  type="button"
+                  data-testid="reverify-master-state-btn"
+                  onClick={() => {
+                    const res = runMasterOrchestrationController(project, { allowAutoRepair: true });
+                    setManualMasterSnapshot(res.snapshot);
+                    if (res.snapshot.driftRepairedCount > 0 && onUpdateRuntimeConfig) {
+                      onUpdateRuntimeConfig(res.project.runtimeConfig);
+                    }
+                  }}
+                  className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-amber-500/50 bg-amber-500/12 px-3.5 text-xs font-semibold text-amber-700 dark:text-amber-300 hover:bg-amber-500/20"
+                >
+                  <ShieldCheck className="h-3.5 w-3.5" />
+                  Re-Verify Master State
+                </button>
+              </div>
+            </div>
+
+            {/* 3 Sequential Wave Dispatches */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+              {masterSnapshot.tasks.map((task) => (
+                <div
+                  key={task.taskId}
+                  className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3.5 space-y-1.5"
+                >
+                  <div className="flex items-center justify-between gap-2 font-mono text-[11px]">
+                    <span className="font-bold text-amber-600 dark:text-amber-400">
+                      {task.taskId} · Wave {task.wave}
+                    </span>
+                    <span
+                      className={`font-semibold uppercase ${
+                        task.status === 'blocked'
+                          ? 'text-rose-600 dark:text-rose-400'
+                          : task.status === 'auto_repaired'
+                            ? 'text-sky-600 dark:text-sky-400'
+                            : 'text-emerald-600 dark:text-emerald-400'
+                      }`}
+                    >
+                      {task.status.replace(/_/g, ' ')}
+                    </span>
+                  </div>
+                  <div className="font-semibold text-slate-900 dark:text-white">{task.agentLabel}</div>
+                  <p className="text-[11px] text-slate-600 dark:text-slate-400">{task.deliverableSummary}</p>
+                  <div className="font-mono text-[10px] text-slate-500 dark:text-slate-400 tabular-nums pt-1 border-t border-slate-200/70 dark:border-slate-800">
+                    In {task.inputChecksum} → Out {task.outputChecksum} · {task.durationMs}ms
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* 6 Cross-Module Consistency Checks */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs">
+              {masterSnapshot.consistencyChecks.map((chk) => (
+                <div
+                  key={chk.id}
+                  className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3 space-y-1"
+                >
+                  <div className="flex items-center justify-between gap-2 font-mono text-[11px]">
+                    <span className="font-semibold text-slate-800 dark:text-slate-200 truncate">
+                      {chk.modulePair}
+                    </span>
+                    <span
+                      className={`font-bold shrink-0 ${
+                        !chk.passed
+                          ? 'text-rose-600 dark:text-rose-400'
+                          : chk.autoRepaired
+                            ? 'text-sky-600 dark:text-sky-400'
+                            : 'text-emerald-600 dark:text-emerald-400'
+                      }`}
+                    >
+                      {!chk.passed ? 'DRIFT' : chk.autoRepaired ? 'AUTO-REPAIRED' : 'VERIFIED'}
+                    </span>
+                  </div>
+                  <div className="font-medium text-slate-900 dark:text-white">{chk.invariant}</div>
+                  <p className="text-[11px] text-slate-600 dark:text-slate-400">{chk.detail}</p>
+                </div>
+              ))}
+            </div>
+          </div>
+
           <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
@@ -979,6 +1507,292 @@ export const DirectorGddPanel: React.FC<DirectorGddPanelProps> = ({
                   </div>
                 ))}
               </div>
+            </div>
+          </div>
+
+          {/* Unified Orchestration State Machine (gdd_generation -> asset_pipeline -> code_execution -> build_verified) */}
+          <div
+            data-testid="unified-orchestration-fsm"
+            className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-5 space-y-4"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="font-mono text-xs uppercase text-amber-600 dark:text-amber-400">
+                  Unified Orchestration State Machine · {fallbackUnified.orchestrationState.correlationId}
+                </p>
+                <h4 className="font-display text-sm font-semibold text-slate-900 dark:text-white">
+                  GDD Generation → Asset Pipeline → Code Execution → Build Verified
+                </h4>
+              </div>
+              <span className="font-mono text-xs font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
+                Phase: {fallbackUnified.orchestrationState.currentPhase} ({fallbackUnified.orchestrationState.completedPhases.length}/4)
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              {fallbackUnified.orchestrationState.phases.map((ph) => (
+                <div
+                  key={ph.phase}
+                  className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3 text-xs space-y-1.5"
+                >
+                  <div className="flex items-center justify-between gap-1 font-mono text-[11px]">
+                    <span className="font-bold text-amber-600 dark:text-amber-400">{ph.label}</span>
+                    <span className={ph.validated ? 'text-emerald-600 dark:text-emerald-400 font-bold' : 'text-rose-500 font-bold'}>
+                      {ph.validated ? 'VALIDATED' : 'BLOCKED'}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">{ph.validatorAgent} · R{ph.feedbackIterations}</div>
+                  <div className="space-y-0.5 text-[11px] text-slate-700 dark:text-slate-300">
+                    {ph.checks.map((ck) => (
+                      <div key={ck.name} className="truncate">
+                        {ck.passed ? 'OK' : 'FAIL'} · {ck.detail}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* 12-Layer Qolbu Task Dispatch Matrix */}
+          <div
+            data-testid="layer-dispatch-12"
+            className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-5 space-y-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h4 className="font-display text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+                <Layers className="h-4 w-4 text-sky-500" />
+                12-Layer Qolbu Architecture Task Dispatch ({fallbackUnified.layerDispatch.validatedCount}/12 Verified)
+              </h4>
+              <span className="font-mono text-xs tabular-nums text-slate-500">
+                {fallbackUnified.layerDispatch.correlationId}
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+              {fallbackUnified.layerDispatch.packets.map((pkt) => (
+                <div
+                  key={pkt.packetId}
+                  className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3 text-xs space-y-1"
+                >
+                  <div className="flex items-center justify-between font-mono text-[11px]">
+                    <span className="font-bold text-amber-600 dark:text-amber-400">L{pkt.layerIndex} · {pkt.packetId}</span>
+                    <span className={pkt.validated ? 'text-emerald-600 dark:text-emerald-400 font-bold' : 'text-rose-500 font-bold'}>
+                      {pkt.validated ? 'ACK' : 'HOLD'}
+                    </span>
+                  </div>
+                  <div className="font-semibold text-slate-900 dark:text-white truncate">{pkt.layerTitle}</div>
+                  <div className="text-[11px] text-slate-600 dark:text-slate-400 truncate">
+                    {pkt.assignedAgent} · {pkt.summary}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Mungil-Engine 12-Ecosystem Connector Hub & Local Free-Tier AI Synthesizer */}
+          <div
+            data-testid="ecosystem-connector-hub"
+            className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-5 space-y-4"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <p className="font-mono text-xs uppercase text-amber-600 dark:text-amber-400">
+                  Unified mungil-engine Plugin · 12 Platform Connectors + Local Zero-Key AI
+                </p>
+                <h4 className="font-display text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+                  <Plug className="h-4 w-4 text-emerald-500" />
+                  Ecosystem Bridge (@Figma · @InstaPlay · @Lovable · @RunComfy · @AIRP &amp; More)
+                </h4>
+              </div>
+              <span className="font-mono text-xs font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                {MUNGIL_ECOSYSTEM_CONNECTORS.length}/12 Active Bridges
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+              {MUNGIL_ECOSYSTEM_CONNECTORS.map((conn) => (
+                <button
+                  key={conn.id}
+                  type="button"
+                  onClick={() => setSelectedConnectorId(conn.id)}
+                  className={`rounded-xl border p-3 text-left text-xs space-y-1 transition-colors ${
+                    selectedConnectorId === conn.id
+                      ? 'border-amber-500 bg-amber-500/10'
+                      : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 hover:border-amber-500/40'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1 font-mono text-[11px]">
+                    <span className="font-bold text-slate-900 dark:text-white truncate">{conn.handle}</span>
+                    <span className="text-emerald-600 dark:text-emerald-400 shrink-0">{conn.category}</span>
+                  </div>
+                  <div className="text-[11px] text-slate-600 dark:text-slate-400 line-clamp-2">
+                    {conn.roleInMungilEngine}
+                  </div>
+                </button>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 p-3.5 space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold text-slate-900 dark:text-white">
+                    Synced Bridge Payload: {connectorSync.connector.handle}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      downloadTextFile(
+                        connectorSync.payloadJson,
+                        `mungil-${connectorSync.connector.id}-bridge.json`,
+                        'application/json'
+                      )
+                    }
+                    className="inline-flex h-7 items-center gap-1 rounded border border-slate-300 dark:border-slate-700 px-2 text-[11px] font-semibold text-slate-700 dark:text-slate-200"
+                  >
+                    <Download className="h-3 w-3" />
+                    JSON
+                  </button>
+                </div>
+                <pre className="max-h-36 overflow-auto font-mono text-[10px] text-slate-600 dark:text-slate-300">
+                  {connectorSync.payloadJson}
+                </pre>
+              </div>
+
+              <div
+                data-testid="self-learning-ai-card"
+                className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 p-3.5 space-y-2.5 text-xs"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+                    <Cpu className="h-3.5 w-3.5 text-amber-500" />
+                    Self-Learning Local AI Core (Cycle #{learningState.cycleCount})
+                  </span>
+                  <span className="font-mono text-[10px] text-emerald-600 dark:text-emerald-400 tabular-nums">
+                    {localAiResult.latencyMs}ms · {learningState.concepts.filter((c) => !c.deprecated).length} Active · {learningState.prunedConceptIds.length} Pruned
+                  </span>
+                </div>
+                <div className="space-y-2">
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={localAiQuery}
+                      onChange={(e) => setLocalAiQuery(e.target.value)}
+                      placeholder="Query local AI taxonomy (character, terrain, music, PBR, physics)..."
+                      className="flex-1 min-w-0 h-8 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 text-xs text-slate-900 dark:text-white"
+                    />
+                    <button
+                      type="button"
+                      data-testid="evolve-local-ai-btn"
+                      onClick={() => {
+                        const title = curateRefTitle.trim();
+                        const evolved = runLocalAiSelfLearningCycle(
+                          title
+                            ? {
+                                title,
+                                domain: 'curated_architecture',
+                                summary: `Curated research reference: ${title} fused for low-latency mobile runtime.`,
+                              }
+                            : undefined
+                        );
+                        setLearningState(evolved.state);
+                        setCurateRefTitle('');
+                      }}
+                      className="inline-flex h-8 items-center gap-1 whitespace-nowrap shrink-0 rounded-lg bg-amber-500 px-2.5 text-[11px] font-semibold text-slate-950 hover:bg-amber-400"
+                    >
+                      <Sparkles className="h-3 w-3" />
+                      Evolve &amp; Prune
+                    </button>
+                  </div>
+                  <input
+                    type="text"
+                    value={curateRefTitle}
+                    onChange={(e) => setCurateRefTitle(e.target.value)}
+                    placeholder="Optional new research note or repo pattern to curate & fuse..."
+                    className="w-full h-8 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 text-xs text-slate-900 dark:text-white"
+                  />
+                </div>
+                <div className="font-mono text-[11px] text-amber-600 dark:text-amber-400">
+                  Category: {localAiResult.category} · Tokens: {localAiResult.tokens.join(' · ')}
+                </div>
+                <p className="text-[11px] text-slate-600 dark:text-slate-400">{localAiResult.summary}</p>
+                {learningState.experiments[0] && (
+                  <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/8 px-2.5 py-1.5 font-mono text-[10px] text-emerald-700 dark:text-emerald-300">
+                    Latest Fusion: {learningState.experiments[0].hybridTitle} (+{learningState.experiments[0].predictedGainPct}% gain · {learningState.experiments[0].benchmarkLatencyMs}ms)
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Multi-Agent Task Queue: GDD -> Asset -> Logic -> QA -> Compiler */}
+          <div
+            data-testid="agent-task-queue-card"
+            className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-5 space-y-4"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="font-mono text-xs uppercase text-amber-600 dark:text-amber-400">
+                  Zero-Bug Task Queue · Logic Agent -&gt; QA Agent -&gt; Compiler Gate
+                </p>
+                <h4 className="font-display text-sm font-semibold text-slate-900 dark:text-white">
+                  Multi-Agent Task Execution Queue ({taskQueue.queueId})
+                </h4>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
+                <span className="text-slate-600 dark:text-slate-300 tabular-nums">
+                  Zero-Bug Integrity: <strong>{taskQueue.logicToQaAudit.zeroBugIntegrityScore}/100</strong>
+                </span>
+                <span
+                  data-testid="task-queue-compile-status"
+                  className={`rounded-lg px-2.5 py-1 font-bold ${
+                    taskQueue.compileUnlocked
+                      ? 'border border-emerald-500/40 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                      : 'border border-rose-500/50 bg-rose-500/15 text-rose-500'
+                  }`}
+                >
+                  {taskQueue.compileUnlocked ? 'COMPILE UNLOCKED' : 'BLOCKED BY QA'}
+                </span>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+              {taskQueue.tasks.map((task) => (
+                <div
+                  key={task.taskId}
+                  data-testid={`task-queue-item-${task.taskId}`}
+                  className={`rounded-xl border p-3 text-xs space-y-1.5 ${
+                    task.status === 'blocked' || task.status === 'qa_rejected'
+                      ? 'border-rose-500/50 bg-rose-500/8'
+                      : task.status === 'compiled' || task.status === 'qa_validated'
+                        ? 'border-emerald-500/35 bg-slate-50 dark:bg-slate-950/60'
+                        : 'border-amber-500/40 bg-amber-500/8'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1 font-mono text-[10px]">
+                    <span className="font-bold text-amber-600 dark:text-amber-400">{task.taskId}</span>
+                    <span
+                      className={`uppercase font-bold ${
+                        task.status === 'blocked' || task.status === 'qa_rejected'
+                          ? 'text-rose-500'
+                          : 'text-emerald-600 dark:text-emerald-400'
+                      }`}
+                    >
+                      {task.status.replace(/_/g, ' ')}
+                    </span>
+                  </div>
+                  <div className="font-semibold text-slate-900 dark:text-white">{task.agentName}</div>
+                  <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-snug">
+                    {task.deliverableSummary}
+                  </p>
+                  <div className="pt-1 border-t border-slate-200/70 dark:border-slate-800 space-y-0.5 text-[10px] font-mono">
+                    {task.qaChecks.map((ck) => (
+                      <div key={ck.name} className={ck.passed ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'}>
+                        {ck.passed ? 'OK' : 'FAIL'} · {ck.name}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
             </div>
           </div>
         </div>

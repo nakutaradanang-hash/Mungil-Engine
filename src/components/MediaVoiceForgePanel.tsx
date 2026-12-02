@@ -12,14 +12,37 @@ import {
   Upload,
   Volume2,
   Zap,
+  Sparkles,
+  ShieldCheck,
+  AlertTriangle,
 } from 'lucide-react';
+import {
+  autoRepairPbrAssetPackage,
+  generateTextTo3DAsset,
+  generateTextToAnimationAsset,
+  generateTextToTextureAsset,
+  renderPbrMapsPreviewToCanvas,
+} from '../engine/assetGeneratorPipeline';
 import { qolbuAudio } from '../engine/audioSynth';
-import { downloadTextFile, sanitizeSlug } from '../engine/ioUtils';
+import { downloadDataUrl, downloadTextFile, sanitizeSlug } from '../engine/ioUtils';
+import { METAHUMAN_SHADER_MODES } from '../engine/photorealisticStack';
+import {
+  generateSpriteAtlas512,
+  renderPixelSpriteBuffer,
+  renderSurfaceToHtmlCanvas,
+} from '../engine/pixelSpriteEngine';
 import { generateProcedural3DMeshExport } from '../engine/studioPipeline';
-import type { StudioProjectState } from '../engine/types';
+import type {
+  AiPbrAssetModuleKind,
+  GeneratedPbrAssetPackage,
+  PreBuildAssetInput,
+  SpritePoseKind,
+  StudioProjectState,
+} from '../engine/types';
 
 interface MediaVoiceForgePanelProps {
   project: StudioProjectState;
+  onAddValidatedAssetToProject?: (asset: PreBuildAssetInput, detail: string) => void;
 }
 
 interface ChatTurn {
@@ -29,7 +52,10 @@ interface ChatTurn {
   sources?: Array<{ uri: string; title?: string }>;
 }
 
-export const MediaVoiceForgePanel: React.FC<MediaVoiceForgePanelProps> = ({ project }) => {
+export const MediaVoiceForgePanel: React.FC<MediaVoiceForgePanelProps> = ({
+  project,
+  onAddValidatedAssetToProject,
+}) => {
   // AI Director Chat State
   const [chatInput, setChatInput] = useState('');
   const [lowLatency, setLowLatency] = useState(false);
@@ -71,6 +97,58 @@ export const MediaVoiceForgePanel: React.FC<MediaVoiceForgePanelProps> = ({ proj
   const [mediaLoading, setMediaLoading] = useState(false);
   const [meshKind, setMeshKind] = useState<'hero' | 'obelisk' | 'drone'>('hero');
   const meshData = generateProcedural3DMeshExport(project.brief.title, meshKind);
+
+  // AI-Driven PBR Asset Generation Pipeline (Text-to-3D / Text-to-Texture / Text-to-Animation)
+  const [pbrKind, setPbrKind] = useState<AiPbrAssetModuleKind>('text_to_3d');
+  const [pbrPrompt, setPbrPrompt] = useState('Obsidian Sanctuary Stone Guardian with Gold Filigree');
+  const [scanStandard, setScanStandard] = useState<'itel_512' | 'megascans_photogrammetry' | 'metahuman_16k'>('megascans_photogrammetry');
+  const [simulateUnoptimized, setSimulateUnoptimized] = useState(false);
+  const [pbrPackage, setPbrPackage] = useState<GeneratedPbrAssetPackage>(() =>
+    generateTextTo3DAsset('Obsidian Sanctuary Stone Guardian with Gold Filigree', {
+      styleBible: project.styleBible,
+    })
+  );
+  const albedoCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const roughnessCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const normalCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const aoCanvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  // Pixel Sprite Drawing Engine v6 & 512x512 Atlas Forge
+  const [spritePrompt, setSpritePrompt] = useState(
+    'gadis 17 tahun, wajah oval, mata coklat besar dengan bulu mata, rambut hitam panjang berponytail, senyum ramah, baju merah dengan lipatan kain, pose berdiri, pixel art 128'
+  );
+  const [spriteLod, setSpriteLod] = useState<64 | 128 | 256>(128);
+  const [spriteDither, setSpriteDither] = useState(true);
+  const [spriteAnim, setSpriteAnim] = useState<SpritePoseKind>('idle');
+  const [spriteFrame, setSpriteFrame] = useState(0);
+  const [spriteAtlas, setSpriteAtlas] = useState(() =>
+    generateSpriteAtlas512(
+      'gadis 17 tahun, wajah oval, mata coklat besar dengan bulu mata, rambut hitam panjang berponytail, senyum ramah, baju merah dengan lipatan kain, pose berdiri, pixel art 128',
+      { lodSize: 128, enableDither: true, styleBible: project.styleBible }
+    )
+  );
+  const singleSpriteCanvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    if (albedoCanvasRef.current) renderPbrMapsPreviewToCanvas(albedoCanvasRef.current, pbrPackage, 'albedo');
+    if (roughnessCanvasRef.current) renderPbrMapsPreviewToCanvas(roughnessCanvasRef.current, pbrPackage, 'roughness');
+    if (normalCanvasRef.current) renderPbrMapsPreviewToCanvas(normalCanvasRef.current, pbrPackage, 'normal');
+    if (aoCanvasRef.current) renderPbrMapsPreviewToCanvas(aoCanvasRef.current, pbrPackage, 'ao');
+  }, [pbrPackage, scanStandard]);
+
+  useEffect(() => {
+    const canvas = singleSpriteCanvasRef.current;
+    if (!canvas) return;
+    const total = spriteAnim === 'idle' ? 2 : spriteAnim === 'attack' ? 3 : 4;
+    const { surface } = renderPixelSpriteBuffer(spriteAtlas.brief, {
+      animKind: spriteAnim,
+      frameIndex: spriteFrame % total,
+      totalFrames: total,
+      enableDither: spriteDither,
+      lodSize: spriteLod,
+    });
+    renderSurfaceToHtmlCanvas(surface, canvas);
+  }, [spriteAtlas.brief, spriteAnim, spriteFrame, spriteDither, spriteLod]);
 
   useEffect(() => {
     return () => {
@@ -585,6 +663,414 @@ export const MediaVoiceForgePanel: React.FC<MediaVoiceForgePanelProps> = ({ proj
               <Download className="h-3.5 w-3.5" />
               Export .GLTF
             </button>
+          </div>
+        </div>
+      </div>
+
+      {/* AI-Driven PBR Asset Pipeline (Text-to-3D, Text-to-Texture, Text-to-Animation + Validation Gate) */}
+      <div
+        data-testid="ai-pbr-asset-pipeline"
+        className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-5 space-y-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <p className="font-mono text-xs uppercase text-amber-600 dark:text-amber-400">
+              AI-Driven PBR Asset Generation Pipeline · Poly / Texel / UV Automated Gate
+            </p>
+            <h3 className="font-display text-base font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+              <Sparkles className="h-4 w-4 text-amber-500" />
+              Text-to-3D · Text-to-Texture · Text-to-Animation Forge
+            </h3>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {([
+              { id: 'text_to_3d', label: 'Text-to-3D' },
+              { id: 'text_to_texture', label: 'Text-to-Texture' },
+              { id: 'text_to_animation', label: 'Text-to-Animation' },
+            ] as const).map((mod) => (
+              <button
+                key={mod.id}
+                type="button"
+                data-testid={`pbr-mod-${mod.id}`}
+                onClick={() => setPbrKind(mod.id)}
+                className={`h-8 rounded-lg px-3 text-xs font-semibold whitespace-nowrap shrink-0 ${
+                  pbrKind === mod.id
+                    ? 'bg-amber-500 text-slate-950'
+                    : 'border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                }`}
+              >
+                {mod.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            type="text"
+            value={pbrPrompt}
+            onChange={(e) => setPbrPrompt(e.target.value)}
+            placeholder="Describe 3D prop, tileable PBR material, or character animation rig..."
+            className="flex-1 min-w-[220px] h-9 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 text-xs text-slate-900 dark:text-white"
+          />
+          <select
+            aria-label="Scan Standard"
+            data-testid="pbr-scan-standard-select"
+            value={scanStandard}
+            onChange={(e) => setScanStandard(e.target.value as 'itel_512' | 'megascans_photogrammetry' | 'metahuman_16k')}
+            className="h-9 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 text-xs font-medium text-slate-800 dark:text-slate-100"
+          >
+            <option value="itel_512">Scan: Itel A70 512px</option>
+            <option value="megascans_photogrammetry">Scan: Quixel Megascans Photogrammetry</option>
+            <option value="metahuman_16k">Scan: MetaHuman 16K Skin Scan</option>
+          </select>
+          <label className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-300 dark:border-slate-700 px-3 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+            <input
+              type="checkbox"
+              data-testid="pbr-simulate-unoptimized"
+              checked={simulateUnoptimized}
+              onChange={(e) => setSimulateUnoptimized(e.target.checked)}
+              className="accent-rose-500"
+            />
+            Simulate Unoptimized Asset
+          </label>
+          <button
+            type="button"
+            data-testid="generate-pbr-asset-btn"
+            onClick={() => {
+              const opts = { styleBible: project.styleBible, simulateUnoptimized };
+              const nextPkg =
+                pbrKind === 'text_to_3d'
+                  ? generateTextTo3DAsset(pbrPrompt, opts)
+                  : pbrKind === 'text_to_texture'
+                    ? generateTextToTextureAsset(pbrPrompt, opts)
+                    : generateTextToAnimationAsset(pbrPrompt, opts);
+              setPbrPackage(nextPkg);
+            }}
+            className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap shrink-0 rounded-xl bg-amber-500 px-4 text-xs font-semibold text-slate-950 hover:bg-amber-400"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            Generate &amp; Validate PBR
+          </button>
+        </div>
+
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 px-3 py-2 text-[11px] text-slate-600 dark:text-slate-300 flex flex-wrap items-center justify-between gap-2">
+          <span>
+            {scanStandard === 'metahuman_16k'
+              ? METAHUMAN_SHADER_MODES[2].detail
+              : scanStandard === 'megascans_photogrammetry'
+                ? 'Quixel Megascans 60–80% overlap photogrammetry cavity synthesis with tangent normal + AO.'
+                : METAHUMAN_SHADER_MODES[0].detail}
+          </span>
+          <span className="font-mono text-[10px] text-amber-600 dark:text-amber-400">
+            {scanStandard === 'metahuman_16k'
+              ? '16K -> VT 512px Downsample'
+              : scanStandard === 'megascans_photogrammetry'
+                ? 'HDRP PBR+ 4-Channel'
+                : 'Itel A70 Eco 512px'}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          {/* 4-Channel PBR Canvas Previews (Albedo / Roughness / Tangent Normal / Cavity AO) */}
+          <div className="lg:col-span-5 grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-2 xl:grid-cols-4 gap-2">
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-2 text-center space-y-1">
+              <canvas ref={albedoCanvasRef} className="w-full aspect-square rounded-lg" />
+              <div className="font-mono text-[10px] text-slate-500">Albedo ({pbrPackage.albedoHex})</div>
+            </div>
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-2 text-center space-y-1">
+              <canvas ref={roughnessCanvasRef} className="w-full aspect-square rounded-lg" />
+              <div className="font-mono text-[10px] text-slate-500 tabular-nums">
+                Rough ({pbrPackage.roughnessRange[0]}–{pbrPackage.roughnessRange[1]})
+              </div>
+            </div>
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-2 text-center space-y-1">
+              <canvas ref={normalCanvasRef} className="w-full aspect-square rounded-lg" />
+              <div className="font-mono text-[10px] text-slate-500">Tangent Normal</div>
+            </div>
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-2 text-center space-y-1">
+              <canvas ref={aoCanvasRef} data-testid="pbr-ao-canvas" className="w-full aspect-square rounded-lg" />
+              <div className="font-mono text-[10px] text-slate-500">Cavity AO</div>
+            </div>
+          </div>
+
+          {/* Poly / Texel / UV Validation Telemetry + Gate Actions */}
+          <div className="lg:col-span-7 space-y-3">
+            <div
+              data-testid="pbr-validation-status"
+              className={`rounded-xl border p-3 text-xs space-y-2 ${
+                pbrPackage.validation.passed
+                  ? 'border-emerald-500/40 bg-emerald-500/10'
+                  : 'border-rose-500/50 bg-rose-500/10'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 font-mono font-bold">
+                  {pbrPackage.validation.passed ? (
+                    <>
+                      <ShieldCheck className="h-4 w-4 text-emerald-500" />
+                      <span className="text-emerald-700 dark:text-emerald-300">
+                        VALIDATION PASSED · READY FOR PROJECT ({pbrPackage.name})
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <AlertTriangle className="h-4 w-4 text-rose-500" />
+                      <span className="text-rose-700 dark:text-rose-300">
+                        BLOCKED BY ASSET GATE · {pbrPackage.validation.issues.length} VIOLATION(S)
+                      </span>
+                    </>
+                  )}
+                </span>
+                <span className="font-mono text-[11px] tabular-nums text-slate-600 dark:text-slate-300">
+                  {pbrPackage.polyCount.toLocaleString()} tris · {pbrPackage.texelDensityPxPerM} px/m · UV {pbrPackage.validation.uvCoveragePct}%
+                </span>
+              </div>
+
+              {!pbrPackage.validation.passed && (
+                <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-rose-700 dark:text-rose-200">
+                  {pbrPackage.validation.issues.map((issue, idx) => (
+                    <li key={idx}>{issue}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs font-mono">
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-2">
+                <div className="text-[10px] text-slate-500">Poly Count</div>
+                <div className="font-bold tabular-nums">{pbrPackage.polyCount.toLocaleString()} / 15K</div>
+              </div>
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-2">
+                <div className="text-[10px] text-slate-500">Texel Density</div>
+                <div className="font-bold tabular-nums">{pbrPackage.texelDensityPxPerM} px/m</div>
+              </div>
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-2">
+                <div className="text-[10px] text-slate-500">UV Overlaps / OOB</div>
+                <div className="font-bold tabular-nums">
+                  {pbrPackage.validation.uvOverlapCount} / {pbrPackage.validation.uvOutOfBoundsCount}
+                </div>
+              </div>
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-2">
+                <div className="text-[10px] text-slate-500">Bones / Clips</div>
+                <div className="font-bold tabular-nums">
+                  {pbrPackage.boneCount}B · {pbrPackage.animationClips.length} Clips
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {!pbrPackage.validation.passed && (
+                <button
+                  type="button"
+                  data-testid="autorepair-pbr-btn"
+                  onClick={() => setPbrPackage((prev) => autoRepairPbrAssetPackage(prev))}
+                  className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg bg-amber-500 px-3.5 text-xs font-semibold text-slate-950 hover:bg-amber-400"
+                >
+                  Auto-Repair Poly / Texel / UV
+                </button>
+              )}
+              {onAddValidatedAssetToProject && (
+                <button
+                  type="button"
+                  data-testid="add-validated-pbr-btn"
+                  disabled={!pbrPackage.validation.passed}
+                  onClick={() =>
+                    onAddValidatedAssetToProject(
+                      pbrPackage.preBuildDescriptor,
+                      `${pbrPackage.moduleKind} · ${pbrPackage.polyCount} tris · ${pbrPackage.texelDensityPxPerM} px/m · UV ${pbrPackage.validation.uvCoveragePct}%`
+                    )
+                  }
+                  className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg bg-emerald-600 px-3.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-45"
+                >
+                  <ShieldCheck className="h-3.5 w-3.5" />
+                  Add Validated Asset to Project
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => downloadTextFile(pbrPackage.objText, `${sanitizeSlug(pbrPackage.name)}.obj`, 'text/plain')}
+                className="inline-flex h-9 items-center gap-1 whitespace-nowrap shrink-0 rounded-lg border border-slate-300 dark:border-slate-700 px-3 text-xs font-semibold text-slate-800 dark:text-slate-100"
+              >
+                <Download className="h-3.5 w-3.5" />
+                .OBJ
+              </button>
+              <button
+                type="button"
+                onClick={() => downloadTextFile(pbrPackage.gltfJson, `${sanitizeSlug(pbrPackage.name)}.gltf`, 'model/gltf+json')}
+                className="inline-flex h-9 items-center gap-1 whitespace-nowrap shrink-0 rounded-lg border border-slate-300 dark:border-slate-700 px-3 text-xs font-semibold text-slate-800 dark:text-slate-100"
+              >
+                <Download className="h-3.5 w-3.5" />
+                .GLTF
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Pixel Sprite Drawing Engine v6 & 512x512 Sprite Sheet Atlas Forge */}
+      <div
+        data-testid="pixel-sprite-forge-v6"
+        className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-5 space-y-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <p className="font-mono text-xs uppercase text-amber-600 dark:text-amber-400">
+              Pixel Sprite Drawing Engine v6 · 512×512 PNG/WebP Atlas · Loomis Face &amp; Cloth Drape
+            </p>
+            <h3 className="font-display text-base font-semibold text-slate-900 dark:text-white">
+              Character &amp; Sprite Sheet Studio Forge
+            </h3>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            {([64, 128, 256] as const).map((sz) => (
+              <button
+                key={sz}
+                type="button"
+                onClick={() => setSpriteLod(sz)}
+                className={`h-8 rounded-lg px-2.5 font-mono font-semibold ${
+                  spriteLod === sz
+                    ? 'bg-amber-500 text-slate-950'
+                    : 'border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                }`}
+              >
+                {sz}px
+              </button>
+            ))}
+            <label className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 px-2.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={spriteDither}
+                onChange={(e) => setSpriteDither(e.target.checked)}
+                className="accent-amber-500"
+              />
+              Dither
+            </label>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap gap-2">
+          <input
+            type="text"
+            value={spritePrompt}
+            onChange={(e) => setSpritePrompt(e.target.value)}
+            placeholder="Describe age, face shape, eyes, hair, expression, outfit & style..."
+            className="flex-1 min-w-[240px] h-9 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 text-xs text-slate-900 dark:text-white"
+          />
+          <button
+            type="button"
+            data-testid="generate-sprite-atlas-btn"
+            onClick={() =>
+              setSpriteAtlas(
+                generateSpriteAtlas512(spritePrompt, {
+                  lodSize: spriteLod,
+                  enableDither: spriteDither,
+                  styleBible: project.styleBible,
+                })
+              )
+            }
+            className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap shrink-0 rounded-xl bg-amber-500 px-4 text-xs font-semibold text-slate-950 hover:bg-amber-400"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            Render Sprite &amp; 512×512 Atlas
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          <div className="lg:col-span-3 flex flex-col items-center justify-center gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-[repeating-conic-gradient(#1e293b_0%_25%,#0f172a_0%_50%)] [background-size:16px_16px] p-4">
+            <canvas
+              ref={singleSpriteCanvasRef}
+              className="h-36 w-36"
+              style={{ imageRendering: 'pixelated' }}
+            />
+            <div className="flex items-center gap-1.5">
+              {(['idle', 'walk', 'attack'] as const).map((anim) => (
+                <button
+                  key={anim}
+                  type="button"
+                  onClick={() => {
+                    setSpriteAnim(anim);
+                    setSpriteFrame((n) => n + 1);
+                  }}
+                  className={`rounded px-2 py-0.5 text-[11px] font-semibold capitalize ${
+                    spriteAnim === anim
+                      ? 'bg-amber-500 text-slate-950'
+                      : 'bg-slate-900/80 text-slate-200 border border-slate-700'
+                  }`}
+                >
+                  {anim}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="lg:col-span-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3 flex flex-col items-center justify-center gap-2">
+            {spriteAtlas.atlasDataUrlPng && (
+              <img
+                src={spriteAtlas.atlasDataUrlPng}
+                alt="512x512 Generated Sprite Atlas"
+                className="h-40 w-40 object-contain rounded-lg border border-slate-300 dark:border-slate-700 bg-[repeating-conic-gradient(#1e293b_0%_25%,#0f172a_0%_50%)] [background-size:12px_12px]"
+                style={{ imageRendering: 'pixelated' }}
+              />
+            )}
+            <div className="font-mono text-[11px] text-slate-500 tabular-nums">
+              512×512 Atlas · {spriteAtlas.frames.length} Frames ({spriteAtlas.frameSize}px cell)
+            </div>
+          </div>
+
+          <div className="lg:col-span-5 space-y-2.5 text-xs">
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3 space-y-1">
+              <div className="font-mono text-[11px] uppercase text-emerald-600 dark:text-emerald-400">
+                Validation Gate ({spriteAtlas.validation.passed ? 'PASSED' : 'REPAIRED'}) · {spriteAtlas.validation.shadingToneCount} Tones
+              </div>
+              {spriteAtlas.validation.checks.map((chk) => (
+                <div key={chk.id} className="text-[11px] text-slate-700 dark:text-slate-300">
+                  {chk.passed ? 'OK' : 'FIX'} · {chk.label} — <span className="text-slate-500">{chk.detail}</span>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              {spriteAtlas.previewDataUrlPng && (
+                <button
+                  type="button"
+                  onClick={() => downloadDataUrl(spriteAtlas.previewDataUrlPng, `sprite-${spriteLod}px.png`)}
+                  className="inline-flex h-8 items-center gap-1 whitespace-nowrap shrink-0 rounded-lg border border-slate-300 dark:border-slate-700 px-3 text-xs font-semibold text-slate-800 dark:text-slate-100"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Sprite PNG
+                </button>
+              )}
+              {spriteAtlas.atlasDataUrlPng && (
+                <button
+                  type="button"
+                  onClick={() => downloadDataUrl(spriteAtlas.atlasDataUrlPng, 'sprite-atlas-512.png')}
+                  className="inline-flex h-8 items-center gap-1 whitespace-nowrap shrink-0 rounded-lg border border-slate-300 dark:border-slate-700 px-3 text-xs font-semibold text-slate-800 dark:text-slate-100"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Atlas PNG
+                </button>
+              )}
+              {spriteAtlas.atlasDataUrlWebp && (
+                <button
+                  type="button"
+                  onClick={() => downloadDataUrl(spriteAtlas.atlasDataUrlWebp, 'sprite-atlas-512.webp')}
+                  className="inline-flex h-8 items-center gap-1 whitespace-nowrap shrink-0 rounded-lg border border-slate-300 dark:border-slate-700 px-3 text-xs font-semibold text-slate-800 dark:text-slate-100"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Atlas WebP
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => downloadTextFile(spriteAtlas.atlasMetadataJson, 'sprite-atlas-512.json', 'application/json')}
+                className="inline-flex h-8 items-center gap-1 whitespace-nowrap shrink-0 rounded-lg bg-slate-900 dark:bg-slate-100 px-3 text-xs font-semibold text-white dark:text-slate-900"
+              >
+                <Download className="h-3.5 w-3.5" />
+                Atlas JSON
+              </button>
+            </div>
           </div>
         </div>
       </div>

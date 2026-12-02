@@ -3,6 +3,7 @@ import {
   evaluateOriginRebase,
   fastClampDt,
   isValidMove,
+  runMungilV7SmokeTest,
   runQolbu8StageAudit,
 } from './qolbuCore';
 import type {
@@ -342,13 +343,14 @@ export function runAutomatedLogicTests(
 
   const auditStart = performance.now();
   const audit = runQolbu8StageAudit(drawCalls, heapMb);
+  const v7Smoke = runMungilV7SmokeTest();
   results.push({
     id: 'test-qolbu-8stage',
     suite: 'Itel A70 Budget',
     name: 'Zero-GC SoA ECS + 2000 fuzz checks pass 8-stage audit',
-    passed: audit.allPassed,
+    passed: audit.allPassed && v7Smoke.passed,
     durationMs: Number((performance.now() - auditStart).toFixed(2)),
-    detail: `${audit.fuzzBlockedCount}/${audit.fuzzEventsTested} fuzz blocked · ${drawCalls} DC · ${heapMb} MB`,
+    detail: `${audit.fuzzBlockedCount}/${audit.fuzzEventsTested} fuzz blocked · ${drawCalls} DC · ${heapMb} MB · V7 ${v7Smoke.passed ? 'OK' : 'FAIL'}`,
   });
 
   return results;
@@ -390,3 +392,173 @@ ${fsm.transitions.map((t) => `  - \`${t.from}\` -> \`${t.to}\` on \`${t.trigger}
 ${tests.map((t) => `- [${t.passed ? 'PASS' : 'FAIL'}] **${t.suite} / ${t.name}** — ${t.detail} (${t.durationMs}ms)`).join('\n')}
 `;
 }
+
+export interface ShelfAtlasInputRect {
+  id: string;
+  w: number;
+  h: number;
+}
+
+export interface ShelfAtlasPackResult {
+  atlasSize: number;
+  packed: Array<{ id: string; x: number; y: number; w: number; h: number }>;
+  overflowIds: string[];
+  totalInput: number;
+  packedCount: number;
+  occupancyPct: number;
+  allFit: boolean;
+}
+
+export function packShelfAtlas512(
+  rects: ShelfAtlasInputRect[],
+  atlasSize = 512
+): ShelfAtlasPackResult {
+  const safeAtlasSize = Math.max(64, Math.min(2048, Math.round(atlasSize)));
+  const sorted = [...rects].sort((a, b) => b.h - a.h || b.w - a.w);
+  const packed: Array<{ id: string; x: number; y: number; w: number; h: number }> = [];
+  const overflowIds: string[] = [];
+
+  let cursorX = 0;
+  let cursorY = 0;
+  let shelfHeight = 0;
+  let usedArea = 0;
+
+  for (const rect of sorted) {
+    const w = Math.max(1, Math.round(rect.w));
+    const h = Math.max(1, Math.round(rect.h));
+    if (w > safeAtlasSize || h > safeAtlasSize) {
+      overflowIds.push(rect.id);
+      continue;
+    }
+    if (cursorX + w > safeAtlasSize) {
+      cursorX = 0;
+      cursorY += shelfHeight;
+      shelfHeight = 0;
+    }
+    if (cursorY + h > safeAtlasSize) {
+      overflowIds.push(rect.id);
+      continue;
+    }
+    packed.push({ id: rect.id, x: cursorX, y: cursorY, w, h });
+    cursorX += w;
+    if (h > shelfHeight) shelfHeight = h;
+    usedArea += w * h;
+  }
+
+  return {
+    atlasSize: safeAtlasSize,
+    packed,
+    overflowIds,
+    totalInput: rects.length,
+    packedCount: packed.length,
+    occupancyPct: Number(((usedArea / (safeAtlasSize * safeAtlasSize)) * 100).toFixed(1)),
+    allFit: overflowIds.length === 0 && packed.length === rects.length,
+  };
+}
+
+export interface ActionFrameDataSpec {
+  id: string;
+  startupFrames: number;
+  activeFrames: number;
+  recoveryFrames: number;
+  damage: number;
+}
+
+export function validateActionFrameData(states: ActionFrameDataSpec[]): {
+  valid: boolean;
+  checkedCount: number;
+  issues: string[];
+} {
+  const issues: string[] = [];
+  for (const st of states) {
+    if (!Number.isFinite(st.startupFrames) || st.startupFrames < 0) {
+      issues.push(`${st.id}: negative or NaN startupFrames`);
+    }
+    if (!Number.isFinite(st.activeFrames) || st.activeFrames <= 0) {
+      issues.push(`${st.id}: activeFrames must be > 0`);
+    }
+    if (!Number.isFinite(st.recoveryFrames) || st.recoveryFrames < 0) {
+      issues.push(`${st.id}: negative or NaN recoveryFrames`);
+    }
+    const total = st.startupFrames + st.activeFrames + st.recoveryFrames;
+    if (!Number.isFinite(total) || total <= 0) {
+      issues.push(`${st.id}: total frame duration must be > 0`);
+    }
+    if (!Number.isFinite(st.damage) || st.damage < 0 || st.damage > 100) {
+      issues.push(`${st.id}: damage (${st.damage}) must stay in [0..100]`);
+    }
+  }
+  return {
+    valid: issues.length === 0 && states.length > 0,
+    checkedCount: states.length,
+    issues,
+  };
+}
+
+export interface LogicMiniGraphNode {
+  id: string;
+  kind: 'Trigger' | 'Condition' | 'Action' | 'Result';
+  nextId?: string;
+  trueNextId?: string;
+  falseNextId?: string;
+  conditionKey?: string;
+  actionEffect?: { key: string; delta: number };
+}
+
+export function evaluateLogicMiniGraph(
+  nodes: LogicMiniGraphNode[],
+  startId: string,
+  initialContext: Record<string, number | boolean> = {}
+): {
+  haltedCleanly: boolean;
+  stepsExecuted: number;
+  maxSteps: 32;
+  loopCapped: boolean;
+  visitedIds: string[];
+  context: Record<string, number | boolean>;
+} {
+  const MAX_STEPS = 32 as const;
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const context: Record<string, number | boolean> = { ...initialContext };
+  const visitedIds: string[] = [];
+  let currentId: string | undefined = startId;
+  let stepsExecuted = 0;
+  let loopCapped = false;
+
+  while (currentId) {
+    if (stepsExecuted >= MAX_STEPS) {
+      loopCapped = true;
+      break;
+    }
+    const node = byId.get(currentId);
+    if (!node) break;
+    visitedIds.push(node.id);
+    stepsExecuted += 1;
+
+    if (node.kind === 'Action' && node.actionEffect) {
+      const prevVal = Number(context[node.actionEffect.key] ?? 0);
+      context[node.actionEffect.key] = Number.isFinite(prevVal)
+        ? prevVal + node.actionEffect.delta
+        : node.actionEffect.delta;
+    }
+
+    if (node.kind === 'Condition' && node.conditionKey) {
+      const condVal = Boolean(context[node.conditionKey]);
+      currentId = condVal ? node.trueNextId : node.falseNextId;
+    } else if (node.kind === 'Result') {
+      currentId = undefined;
+    } else {
+      currentId = node.nextId;
+    }
+  }
+
+  return {
+    haltedCleanly: !loopCapped,
+    stepsExecuted,
+    maxSteps: MAX_STEPS,
+    loopCapped,
+    visitedIds,
+    context,
+  };
+}
+

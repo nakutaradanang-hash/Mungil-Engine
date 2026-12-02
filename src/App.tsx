@@ -26,7 +26,7 @@ import { TelemetryExportPanel } from './components/TelemetryExportPanel';
 import { ThreeSandboxViewport } from './components/ThreeSandboxViewport';
 import { qolbuAudio } from './engine/audioSynth';
 import { runBuildAuditorScan } from './engine/buildAuditor';
-import { downloadDataUrl, sanitizeSlug } from './engine/ioUtils';
+import { downloadDataUrl, safeJsonParse, sanitizeSlug } from './engine/ioUtils';
 import {
   generateTechnicalDocs,
   runAutomatedLogicTests,
@@ -38,9 +38,11 @@ import {
   saveStudioWorkspaceSnapshot,
 } from './engine/storageRecovery';
 import {
+  applyCreativeVariantToProject,
   buildProjectFromPrompt,
   reconcileProjectSyncProtocol,
   runAll18AgentsPipeline,
+  runMultiAgentHandoffOrchestration,
   runSynchronizedOrchestrationCycle,
   StudioMessageBus,
   synthesizeRuntimeConfig,
@@ -50,8 +52,10 @@ import type {
   BuildRecordItem,
   CiCdPipelineRunReport,
   CommitItem,
+  CreativeSpecVariant,
   GameRuntimeConfig,
   LiveTelemetrySnapshot,
+  MultiAgentHandoffReport,
   PostLaunchMetricPoint,
   PreBuildAssetInput,
   PreBuildAssetValidationReport,
@@ -68,6 +72,7 @@ import { auth, googleAuthProvider } from './lib/firebase';
 interface StudioErrorBoundaryProps {
   children: React.ReactNode;
   preBuildReport?: PreBuildAssetValidationReport | null;
+  handoffReport?: MultiAgentHandoffReport | null;
   onAutoFixAssets?: () => void;
   onProceedBuildAnyway?: () => void;
   onDismissPreBuildReport?: () => void;
@@ -104,6 +109,11 @@ class StudioErrorBoundary extends React.Component<
     }
 
     const report = this.props.preBuildReport;
+    const handoff = this.props.handoffReport;
+    const hasBlockingErrors =
+      Boolean(report && report.flaggedAssets.some((f) => f.severity === 'error')) ||
+      Boolean(handoff?.buildBlocked);
+
     return (
       <div className="space-y-5">
         {report && !report.passed && (
@@ -115,12 +125,17 @@ class StudioErrorBoundary extends React.Component<
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <div className="font-mono text-[11px] uppercase font-bold text-amber-600 dark:text-amber-400">
-                  StudioErrorBoundary · Pre-Build Asset Pipeline Gate
+                  StudioErrorBoundary · Pre-Build Asset &amp; Handoff Verification Gate
                 </div>
                 <h3 className="font-display text-base font-semibold text-slate-900 dark:text-white">
-                  {report.flaggedAssets.length} Flagged Asset Issues Blocked New Build
+                  {report.flaggedAssets.length} Flagged Asset Issue(s) Blocked New Build
                 </h3>
                 <p className="text-slate-700 dark:text-slate-300 mt-0.5">{report.summary}</p>
+                {handoff?.buildBlocked && (
+                  <p className="font-mono text-[11px] text-rose-500 mt-1">
+                    Handoff State: {handoff.currentState} · {handoff.blockingReasons[0] || 'Agent output verification failed.'}
+                  </p>
+                )}
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 {this.props.onAutoFixAssets && (
@@ -130,17 +145,25 @@ class StudioErrorBoundary extends React.Component<
                     onClick={this.props.onAutoFixAssets}
                     className="inline-flex h-9 items-center rounded-lg bg-amber-500 px-3.5 text-xs font-semibold text-slate-950 hover:bg-amber-400"
                   >
-                    Auto-Fix &amp; Initiate Build
+                    Auto-Fix &amp; Verify Build
                   </button>
                 )}
-                {this.props.onProceedBuildAnyway && (
+                {!hasBlockingErrors && this.props.onProceedBuildAnyway && (
                   <button
                     type="button"
                     onClick={this.props.onProceedBuildAnyway}
                     className="inline-flex h-9 items-center rounded-lg border border-slate-400 dark:border-slate-700 px-3 text-xs font-semibold text-slate-800 dark:text-slate-200"
                   >
-                    Override &amp; Build
+                    Proceed (Warnings Only)
                   </button>
+                )}
+                {hasBlockingErrors && (
+                  <span
+                    data-testid="build-gate-locked-badge"
+                    className="inline-flex h-9 items-center rounded-lg border border-rose-500/50 bg-rose-500/15 px-3 font-mono text-[11px] font-bold text-rose-500"
+                  >
+                    Build Locked Until Verified
+                  </span>
                 )}
                 {this.props.onDismissPreBuildReport && (
                   <button
@@ -338,8 +361,8 @@ export default function App() {
     initialWorkspaceLoad.snapshot?.importedAssets?.length
       ? initialWorkspaceLoad.snapshot.importedAssets
       : [
-          { name: 'temple_guardian_unbatched.glb', kind: 'mesh', drawCalls: 18, texelDensityPxPerM: 512, tris: 14200, sizeKb: 920 },
-          { name: 'obsidian_4k_diffuse.png', kind: 'texture', drawCalls: 2, texelDensityPxPerM: 2048, sizeKb: 6400 },
+          { name: 'temple_guardian_instanced.glb', kind: 'mesh', drawCalls: 8, texelDensityPxPerM: 512, tris: 6400, sizeKb: 520 },
+          { name: 'obsidian_astc_diffuse.ktx2', kind: 'texture', drawCalls: 2, texelDensityPxPerM: 512, sizeKb: 480 },
           { name: 'basalt_tile_astc.ktx2', kind: 'texture', drawCalls: 1, texelDensityPxPerM: 512, sizeKb: 240 },
           { name: 'sanctuary_pillars_instanced.glb', kind: 'mesh', drawCalls: 5, texelDensityPxPerM: 384, tris: 4200, sizeKb: 310 },
         ]
@@ -502,20 +525,26 @@ export default function App() {
           };
           const latest = data.projects?.[0];
           if (latest) {
+            const parsedGdd = safeJsonParse<StudioProjectState['gdd'] | null>(latest.gddJson, null);
+            const parsedStyle = safeJsonParse<StudioProjectState['styleBible'] | null>(latest.styleBibleJson, null);
+            const parsedFsm = safeJsonParse<StudioProjectState['stateMachine'] | null>(latest.stateMachineJson, null);
             setProject((prev) => {
-              const parsedGdd = JSON.parse(latest.gddJson);
-              const parsedStyle = JSON.parse(latest.styleBibleJson);
-              const parsedFsm = JSON.parse(latest.stateMachineJson);
+              const safeGdd = parsedGdd && Array.isArray(parsedGdd.pillars) ? parsedGdd : prev.gdd;
+              const safeStyle = parsedStyle && Array.isArray(parsedStyle.palette) ? parsedStyle : prev.styleBible;
+              const safeFsm =
+                parsedFsm && Array.isArray(parsedFsm.nodes) && Array.isArray(parsedFsm.transitions)
+                  ? parsedFsm
+                  : prev.stateMachine;
               const nextBrief = { ...prev.brief, title: latest.title, genre: latest.genre, prompt: latest.prompt };
-              const nextCfg = synthesizeRuntimeConfig(latest.prompt, nextBrief, parsedStyle, prev.adoptedRepos);
+              const nextCfg = synthesizeRuntimeConfig(latest.prompt, nextBrief, safeStyle, prev.adoptedRepos);
               return runAll18AgentsPipeline(
                 {
                   ...prev,
                   dbId: latest.id,
                   brief: nextBrief,
-                  gdd: parsedGdd,
-                  styleBible: parsedStyle,
-                  stateMachine: parsedFsm,
+                  gdd: safeGdd,
+                  styleBible: safeStyle,
+                  stateMachine: safeFsm,
                   runtimeConfig: nextCfg,
                   techDocsMd: latest.techDocsMd,
                   activeBranch: latest.activeBranch,
@@ -567,7 +596,8 @@ export default function App() {
 
   const handleGenerateFromPrompt = async (promptText: string, customTitle?: string) => {
     setIsGenerating(true);
-    setAiNotice('Executed 18-agent deterministic DAG — enriching with Studio AI...');
+    setAiNotice('Executed 18-agent deterministic DAG + GDD -> Asset -> Code handoff...');
+    const activeMetrics = liveMetricsRef.current;
     let localBase = buildProjectFromPrompt(promptText, customTitle, project.adoptedRepos);
     setProjectionMode(localBase.runtimeConfig.projectionMode);
     setProject((prev) => ({
@@ -585,6 +615,13 @@ export default function App() {
       });
       if (res.ok) {
         const data = (await res.json()) as {
+          localFallback?: boolean;
+          localSynthesis?: {
+            hudTitle?: string;
+            suggestedGenre?: string;
+            suggestedScale?: AudioScaleId;
+            recommendedProjection?: ProjectionMode;
+          };
           blueprint?: {
             title?: string;
             genre?: string;
@@ -605,6 +642,9 @@ export default function App() {
             avoidList?: string[];
             runtimeTuning?: {
               projectionMode?: ProjectionMode;
+              skyHex?: string;
+              groundHex?: string;
+              accentHex?: string;
               moveSpeed?: number;
               enemySpeed?: number;
               shardCount?: number;
@@ -646,14 +686,59 @@ export default function App() {
             localBase.brief,
             localBase.styleBible,
             localBase.adoptedRepos,
-            bp.runtimeTuning
+            {
+              ...bp.runtimeTuning,
+              variationSeed: localBase.runtimeConfig.variationSeed,
+              layoutTopology: localBase.runtimeConfig.layoutTopology,
+              variationTag: localBase.runtimeConfig.variationTag,
+              cameraPreset: localBase.runtimeConfig.cameraPreset,
+              sceneBiome: localBase.runtimeConfig.sceneBiome,
+              playerMoves: localBase.runtimeConfig.playerMoves,
+              controlScheme: localBase.runtimeConfig.controlScheme,
+            }
           );
           localBase = runAll18AgentsPipeline(
-            { ...localBase, runtimeConfig: mergedRuntime },
-            liveMetrics.drawCalls,
-            liveMetrics.memoryMb
+            { ...localBase, spriteBrief: undefined, runtimeConfig: mergedRuntime },
+            activeMetrics.drawCalls,
+            activeMetrics.memoryMb
           );
-          setAiNotice('Synchronized live AI blueprint & runtime tuning across all 18 agents.');
+          setAiNotice('Synchronized live AI blueprint & Multi-Agent Handoff across all 18 departments.');
+        } else if (data.localSynthesis) {
+          const ls = data.localSynthesis;
+          const tuned = synthesizeRuntimeConfig(
+            promptText,
+            {
+              ...localBase.brief,
+              genre: ls.suggestedGenre || localBase.brief.genre,
+            },
+            localBase.styleBible,
+            localBase.adoptedRepos,
+            {
+              projectionMode: ls.recommendedProjection,
+              audioScale: ls.suggestedScale,
+              variationSeed: localBase.runtimeConfig.variationSeed,
+              layoutTopology: localBase.runtimeConfig.layoutTopology,
+              variationTag: localBase.runtimeConfig.variationTag,
+              cameraPreset: localBase.runtimeConfig.cameraPreset,
+              sceneBiome: localBase.runtimeConfig.sceneBiome,
+              playerMoves: localBase.runtimeConfig.playerMoves,
+              controlScheme: localBase.runtimeConfig.controlScheme,
+            }
+          );
+          localBase = runAll18AgentsPipeline(
+            {
+              ...localBase,
+              brief: {
+                ...localBase.brief,
+                title: customTitle?.trim() || localBase.brief.title,
+                genre: ls.suggestedGenre || localBase.brief.genre,
+              },
+              runtimeConfig: tuned,
+            },
+            activeMetrics.drawCalls,
+            activeMetrics.memoryMb
+          );
+          setAiNotice('Synthesized deterministic 18-agent AAA blueprint + local AI enrichment.');
         }
       } else {
         setAiNotice('Synthesized deterministic 18-agent AAA blueprint locally.');
@@ -662,6 +747,14 @@ export default function App() {
       setAiNotice('Synthesized deterministic 18-agent AAA blueprint locally.');
     } finally {
       window.clearTimeout(timer);
+      // Evaluate final strict handoff gate against active importedAssets so UI immediately reflects any blocker
+      const handoffCheck = runMultiAgentHandoffOrchestration(localBase, {
+        importedAssets,
+        liveDrawCalls: activeMetrics.drawCalls,
+        liveMemoryMb: activeMetrics.memoryMb,
+        allowAutoRepair: false,
+      });
+      localBase = handoffCheck.project;
       setProjectionMode(localBase.runtimeConfig.projectionMode);
       setProject((prev) => ({
         ...localBase,
@@ -670,9 +763,13 @@ export default function App() {
       setIsGenerating(false);
       pushNotification({
         channel: 'push',
-        severity: 'success',
-        title: `18-Agent Pipeline Synced: ${localBase.brief.title}`,
-        body: `${localBase.runtimeConfig.projectionMode} · ${localBase.runtimeConfig.shardCount} Shards · ${localBase.runtimeConfig.audioTempoBpm} BPM.`,
+        severity: handoffCheck.report.buildBlocked ? 'warning' : 'success',
+        title: handoffCheck.report.buildBlocked
+          ? `Handoff Gate Blocked Build: ${localBase.brief.title}`
+          : `18-Agent Pipeline Synced: ${localBase.brief.title}`,
+        body: handoffCheck.report.buildBlocked
+          ? handoffCheck.report.blockingReasons[0] || 'Resolve flagged asset/code gate before packaging.'
+          : `${localBase.runtimeConfig.projectionMode} · ${localBase.runtimeConfig.shardCount} Shards · ${localBase.runtimeConfig.audioTempoBpm} BPM.`,
       });
     }
   };
@@ -722,7 +819,15 @@ export default function App() {
       tests,
       builds[0]?.versionTag || 'v13.0.1'
     );
-    setProject((prev) => ({ ...prev, stateMachine: nextFsm, techDocsMd: updatedDocs }));
+    setProject((prev) => {
+      const updated = { ...prev, stateMachine: nextFsm, techDocsMd: updatedDocs };
+      return runMultiAgentHandoffOrchestration(updated, {
+        importedAssets,
+        liveDrawCalls: liveMetricsRef.current.drawCalls,
+        liveMemoryMb: liveMetricsRef.current.memoryMb,
+        allowAutoRepair: false,
+      }).project;
+    });
   };
 
   const executeVerifiedBuildRecord = async (outcome: 'passed' | 'failed') => {
@@ -804,15 +909,24 @@ export default function App() {
   const handleSimulateBuild = async (outcome: 'passed' | 'failed') => {
     runAndPushBuildAuditorSummary();
     if (outcome === 'passed') {
-      const report = validateAssetPipelinePreBuild(importedAssets, liveMetrics.drawCalls);
-      if (!report.passed) {
+      const report = validateAssetPipelinePreBuild(importedAssets, liveMetricsRef.current.drawCalls);
+      const handoff = runMultiAgentHandoffOrchestration(project, {
+        importedAssets,
+        liveDrawCalls: liveMetricsRef.current.drawCalls,
+        liveMemoryMb: liveMetricsRef.current.memoryMb,
+        allowAutoRepair: false,
+      });
+      setProject(handoff.project);
+      if (!report.passed || handoff.report.buildBlocked) {
         setPreBuildReport(report);
         if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' });
         pushNotification({
           channel: 'build',
           severity: 'warning',
-          title: 'Pre-Build Asset Validation Flagged Issues',
-          body: `${report.flaggedAssets.length} asset constraints require batching or texel optimization before release build.`,
+          title: 'Build Progression Blocked by Verification Gate',
+          body:
+            handoff.report.blockingReasons[0] ||
+            `${report.flaggedAssets.length} asset constraints require batching or texel optimization before release build.`,
         });
         return;
       }
@@ -862,16 +976,40 @@ export default function App() {
       round: project.eventBus.length + 1,
       payload: `Auto-batched DrawCalls & compressed textures to 256-512 px/m ASTC 6x6 across ${fixed.length} assets.`,
     });
-    setProject((prev) => ({
-      ...prev,
-      eventBus: [remediationMsg, ...prev.eventBus],
-    }));
+    setProject((prev) => {
+      const nextProj = {
+        ...prev,
+        eventBus: [remediationMsg, ...prev.eventBus],
+      };
+      return runMultiAgentHandoffOrchestration(nextProj, {
+        importedAssets: fixed,
+        liveDrawCalls: Math.min(liveMetricsRef.current.drawCalls, 30),
+        liveMemoryMb: Math.min(liveMetricsRef.current.memoryMb, 240),
+        allowAutoRepair: true,
+      }).project;
+    });
     return fixed;
   };
 
   const handleAutoFixAssetsAndBuild = async () => {
     const fixed = optimizeAssetsList();
     runAndPushBuildAuditorSummary(fixed);
+    const handoff = runMultiAgentHandoffOrchestration(project, {
+      importedAssets: fixed,
+      liveDrawCalls: Math.min(liveMetricsRef.current.drawCalls, 30),
+      liveMemoryMb: Math.min(liveMetricsRef.current.memoryMb, 240),
+      allowAutoRepair: true,
+    });
+    setProject(handoff.project);
+    if (handoff.report.buildBlocked) {
+      pushNotification({
+        channel: 'build',
+        severity: 'error',
+        title: 'Handoff Verification Still Blocked',
+        body: handoff.report.blockingReasons[0] || 'Resolve remaining FSM/Code errors before build.',
+      });
+      return;
+    }
     await executeVerifiedBuildRecord('passed');
   };
 
@@ -1104,6 +1242,7 @@ export default function App() {
         <StudioErrorBoundary
           key={activeSection}
           preBuildReport={activeSection === 'sandbox' ? null : preBuildReport}
+          handoffReport={activeSection === 'sandbox' ? null : project.handoffReport}
           onAutoFixAssets={() => void handleAutoFixAssetsAndBuild()}
           onProceedBuildAnyway={() => {
             setPreBuildReport(null);
@@ -1147,6 +1286,23 @@ export default function App() {
               }}
               onRunAll18Agents={handleRunAll18Agents}
               onTriggerFeedbackCycle={handleTriggerFeedbackCycle}
+              onSelectPromptVariant={(variant: CreativeSpecVariant) => {
+                setProject((prev) => {
+                  const varied = applyCreativeVariantToProject(
+                    prev,
+                    variant,
+                    liveMetricsRef.current.drawCalls,
+                    liveMetricsRef.current.memoryMb
+                  );
+                  return runMultiAgentHandoffOrchestration(varied, {
+                    importedAssets,
+                    liveDrawCalls: liveMetricsRef.current.drawCalls,
+                    liveMemoryMb: liveMetricsRef.current.memoryMb,
+                    allowAutoRepair: false,
+                  }).project;
+                });
+                setAiNotice(`Switched GameSpec v2 interpretation to ${variant.toUpperCase()} variant.`);
+              }}
               onJumpToSandbox={() => setActiveSection('sandbox')}
               onInstantPlay={() => {
                 setSandboxAutoStartNonce((n) => n + 1);
@@ -1251,7 +1407,29 @@ export default function App() {
             />
           )}
 
-          {activeSection === 'media' && <MediaVoiceForgePanel project={project} />}
+          {activeSection === 'media' && (
+            <MediaVoiceForgePanel
+              project={project}
+              onAddValidatedAssetToProject={(asset, detail) => {
+                const nextAssets = [asset, ...importedAssets.filter((item) => item.name !== asset.name)];
+                setImportedAssets(nextAssets);
+                setProject((prev) =>
+                  runMultiAgentHandoffOrchestration(prev, {
+                    importedAssets: nextAssets,
+                    liveDrawCalls: liveMetricsRef.current.drawCalls,
+                    liveMemoryMb: liveMetricsRef.current.memoryMb,
+                    allowAutoRepair: false,
+                  }).project
+                );
+                pushNotification({
+                  channel: 'build',
+                  severity: 'success',
+                  title: `Added Validated PBR Asset: ${asset.name}`,
+                  body: detail,
+                });
+              }}
+            />
+          )}
 
           {activeSection === 'github' && (
             <GitHub33Panel

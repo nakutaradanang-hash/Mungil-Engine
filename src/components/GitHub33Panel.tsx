@@ -1,10 +1,17 @@
 import React, { useMemo, useState } from 'react';
-import { Check, ExternalLink, RefreshCw, Search } from 'lucide-react';
+import { BookOpen, Check, ExternalLink, RefreshCw, Search, Sparkles } from 'lucide-react';
 import {
   GITHUB_33_KEYWORDS,
   fetchLiveGitHubTop10,
   search33KeywordsCatalog,
 } from '../engine/github33Catalog';
+import { runLocalAiSelfLearningCycle } from '../engine/localAiEngine';
+import {
+  MULTI_DOMAIN_REFERENCE_LIBRARY,
+  REFERENCE_DOMAIN_TABS,
+  searchReferenceLibrary,
+  type ReferenceDomainId,
+} from '../engine/referenceLibrary';
 import type { GitHubRepoEntry } from '../engine/types';
 
 interface GitHub33PanelProps {
@@ -17,6 +24,9 @@ export const GitHub33Panel: React.FC<GitHub33PanelProps> = ({
   onToggleAdoptRepo,
 }) => {
   const [selectedKeyword, setSelectedKeyword] = useState<string>('all');
+  const [selectedRefDomain, setSelectedRefDomain] = useState<ReferenceDomainId | 'all'>('all');
+  const [curatedRefIds, setCuratedRefIds] = useState<string[]>([]);
+  const [curateFeedback, setCurateFeedback] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const [liveOverrides, setLiveOverrides] = useState<Record<string, GitHubRepoEntry[]>>({});
   const [loadingLive, setLoadingLive] = useState(false);
@@ -29,6 +39,11 @@ export const GitHub33Panel: React.FC<GitHub33PanelProps> = ({
       repos: Object.hasOwn(liveOverrides, g.keyword) ? liveOverrides[g.keyword] : g.repos,
     }));
   }, [query, selectedKeyword, liveOverrides]);
+
+  const filteredReferences = useMemo(
+    () => searchReferenceLibrary(query, selectedRefDomain),
+    [query, selectedRefDomain]
+  );
 
   const totalShownRepos = groups.reduce((acc, g) => acc + g.repos.length, 0);
 
@@ -119,6 +134,246 @@ export const GitHub33Panel: React.FC<GitHub33PanelProps> = ({
               {kw}
             </button>
           ))}
+        </div>
+      </div>
+
+      {/* Multi-Domain Reference Knowledge Atlas (GL, Mesh, Vertex, Quad, Sprite, Tile, Pixel, WebP, Isometric, Voxel, Art, Lukis, Sculptor, CAD, Bytecode, Audio, Video, HUD, Camera, Scene, Physics, Moves, Control) */}
+      <div
+        data-testid="reference-atlas-card"
+        className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-5 space-y-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <p className="font-mono text-xs uppercase text-amber-600 dark:text-amber-400">
+              {MULTI_DOMAIN_REFERENCE_LIBRARY.length} Curated Open-Source References · {REFERENCE_DOMAIN_TABS.length - 1} Specialized Domains
+            </p>
+            <h3 className="font-display text-base font-semibold text-slate-900 dark:text-white inline-flex items-center gap-2">
+              <BookOpen className="h-4 w-4 text-amber-500" />
+              Multi-Domain Reference Knowledge Atlas
+            </h3>
+          </div>
+          <div className="font-mono text-xs tabular-nums text-slate-600 dark:text-slate-400">
+            {filteredReferences.length} References Matched · {curatedRefIds.length} Curated to Local AI
+          </div>
+        </div>
+
+        <div className="flex flex-wrap gap-1.5">
+          {REFERENCE_DOMAIN_TABS.map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              data-testid={`ref-domain-tab-${tab.id}`}
+              onClick={() => setSelectedRefDomain(tab.id)}
+              className={`rounded-lg px-2.5 py-1 text-[11px] font-medium whitespace-nowrap ${
+                selectedRefDomain === tab.id
+                  ? 'bg-amber-500 font-semibold text-slate-950'
+                  : 'border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-amber-500'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        {curateFeedback && (
+          <div
+            data-testid="reference-curate-feedback"
+            className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300"
+          >
+            {curateFeedback}
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          {filteredReferences.map((entry) => {
+            const isCurated = curatedRefIds.includes(entry.id);
+            return (
+              <div
+                key={entry.id}
+                data-testid={`ref-entry-${entry.id}`}
+                className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3.5 flex flex-col justify-between gap-2.5"
+              >
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 text-[11px] font-mono">
+                    <span className="text-amber-600 dark:text-amber-400 font-semibold truncate">
+                      {entry.domainLabel}
+                    </span>
+                    <span className="text-slate-500 dark:text-slate-400 shrink-0">
+                      {entry.license}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-xs font-semibold text-slate-900 dark:text-white">
+                      {entry.title}
+                    </div>
+                    <a
+                      href={entry.url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="font-mono text-[11px] text-sky-600 dark:text-sky-400 hover:text-amber-500 inline-flex items-center gap-1 shrink-0"
+                    >
+                      <span>{entry.repoOrSource}</span>
+                      <ExternalLink className="h-3 w-3 opacity-70" />
+                    </a>
+                  </div>
+                  <p className="text-xs text-slate-700 dark:text-slate-300">{entry.engineApplication}</p>
+                  <p className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                    {entry.snippetSummary}
+                  </p>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-200/70 dark:border-slate-800 text-[11px]">
+                  <span className="font-mono text-slate-500 dark:text-slate-400 truncate">
+                    {entry.keywords.join(' · ')}
+                  </span>
+                  <button
+                    type="button"
+                    data-testid={`curate-ref-${entry.id}`}
+                    onClick={() => {
+                      const res = runLocalAiSelfLearningCycle({
+                        sourceUrl: entry.url,
+                        domain: entry.domain,
+                        title: entry.title,
+                        summary: `${entry.engineApplication} (${entry.snippetSummary})`,
+                      });
+                      setCuratedRefIds((prev) => (prev.includes(entry.id) ? prev : [...prev, entry.id]));
+                      setCurateFeedback(
+                        `Curated "${entry.title}" into Local AI cycle #${res.state.cycleCount} (${res.state.curatedSources.length} active sources).`
+                      );
+                    }}
+                    className={`inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-md px-2.5 py-1 font-semibold ${
+                      isCurated
+                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                        : 'bg-slate-200 dark:bg-slate-800 text-slate-800 dark:text-slate-200 hover:bg-amber-500 hover:text-slate-950'
+                    }`}
+                  >
+                    {isCurated ? <Check className="h-3 w-3" /> : <Sparkles className="h-3 w-3" />}
+                    {isCurated ? 'Curated into AI' : 'Curate into Local AI'}
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Multi-Domain Reference Knowledge Atlas (GL, Mesh, Vertex, Quad, Sprite, Tile, Pixel, WebP, Isometric, Voxel, Art, Lukis, Sculptor, CAD, Bytecode, Audio, Video, HUD, Camera, Scene, Physics, Moves, Control) */}
+      <div
+        data-testid="reference-atlas-card"
+        className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-5 space-y-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <p className="font-mono text-xs uppercase text-amber-600 dark:text-amber-400">
+              {MULTI_DOMAIN_REFERENCE_LIBRARY.length} Curated Open-Source References · {REFERENCE_DOMAIN_TABS.length - 1} Specialized Domains
+            </p>
+            <h3 className="font-display text-base font-semibold text-slate-900 dark:text-white inline-flex items-center gap-2">
+              <BookOpen className="h-4 w-4 text-amber-500" />
+              Multi-Domain Reference Knowledge Atlas
+            </h3>
+          </div>
+          <div className="font-mono text-xs tabular-nums text-slate-600 dark:text-slate-400">
+            {filteredReferences.length} References Matched · {curatedRefIds.length} Curated to Local AI
+          </div>
+        </div>
+
+        <div className="flex flex-wrap gap-1.5">
+          {REFERENCE_DOMAIN_TABS.map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              data-testid={`ref-domain-tab-${tab.id}`}
+              onClick={() => setSelectedRefDomain(tab.id)}
+              className={`rounded-lg px-2.5 py-1 text-[11px] font-medium whitespace-nowrap ${
+                selectedRefDomain === tab.id
+                  ? 'bg-amber-500 font-semibold text-slate-950'
+                  : 'border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-amber-500'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        {curateFeedback && (
+          <div
+            data-testid="reference-curate-feedback"
+            className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300"
+          >
+            {curateFeedback}
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          {filteredReferences.map((entry) => {
+            const isCurated = curatedRefIds.includes(entry.id);
+            return (
+              <div
+                key={entry.id}
+                data-testid={`ref-entry-${entry.id}`}
+                className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3.5 flex flex-col justify-between gap-2.5"
+              >
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 text-[11px] font-mono">
+                    <span className="text-amber-600 dark:text-amber-400 font-semibold truncate">
+                      {entry.domainLabel}
+                    </span>
+                    <span className="text-slate-500 dark:text-slate-400 shrink-0">
+                      {entry.license}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-xs font-semibold text-slate-900 dark:text-white">
+                      {entry.title}
+                    </div>
+                    <a
+                      href={entry.url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="font-mono text-[11px] text-sky-600 dark:text-sky-400 hover:text-amber-500 inline-flex items-center gap-1 shrink-0"
+                    >
+                      <span>{entry.repoOrSource}</span>
+                      <ExternalLink className="h-3 w-3 opacity-70" />
+                    </a>
+                  </div>
+                  <p className="text-xs text-slate-700 dark:text-slate-300">{entry.engineApplication}</p>
+                  <p className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                    {entry.snippetSummary}
+                  </p>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-200/70 dark:border-slate-800 text-[11px]">
+                  <span className="font-mono text-slate-500 dark:text-slate-400 truncate">
+                    {entry.keywords.join(' · ')}
+                  </span>
+                  <button
+                    type="button"
+                    data-testid={`curate-ref-${entry.id}`}
+                    onClick={() => {
+                      const res = runLocalAiSelfLearningCycle({
+                        sourceUrl: entry.url,
+                        domain: entry.domain,
+                        title: entry.title,
+                        summary: `${entry.engineApplication} (${entry.snippetSummary})`,
+                      });
+                      setCuratedRefIds((prev) => (prev.includes(entry.id) ? prev : [...prev, entry.id]));
+                      setCurateFeedback(
+                        `Curated "${entry.title}" into Local AI cycle #${res.state.cycleCount} (${res.state.curatedSources.length} active sources).`
+                      );
+                    }}
+                    className={`inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-md px-2.5 py-1 font-semibold ${
+                      isCurated
+                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                        : 'bg-slate-200 dark:bg-slate-800 text-slate-800 dark:text-slate-200 hover:bg-amber-500 hover:text-slate-950'
+                    }`}
+                  >
+                    {isCurated ? <Check className="h-3 w-3" /> : <Sparkles className="h-3 w-3" />}
+                    {isCurated ? 'Curated into AI' : 'Curate into Local AI'}
+                  </button>
+                </div>
+              </div>
+            );
+          })}
         </div>
       </div>
 

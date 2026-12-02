@@ -23,7 +23,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { packGameBinaryBundle } from '../engine/assetAtlas';
+import { auditBinarySizeOptimization, packGameBinaryBundle } from '../engine/assetAtlas';
 import { downloadBinaryFile, downloadTextFile, sanitizeSlug } from '../engine/ioUtils';
 import { exportBuildAnalysisPdf } from '../engine/pdfExport';
 import { QOLBU_CONSTANTS, runQolbu8StageAudit } from '../engine/qolbuCore';
@@ -106,6 +106,10 @@ export const TelemetryExportPanel: React.FC<TelemetryExportPanelProps> = ({
     [project.brief, project.runtimeConfig]
   );
   const qbinPack = useMemo(() => packGameBinaryBundle(project), [project]);
+  const binaryOpt = useMemo(
+    () => ciReport?.binaryOptimization ?? auditBinarySizeOptimization(project, 96),
+    [ciReport, project]
+  );
 
   const activeAssets = useMemo<PreBuildAssetInput[]>(
     () =>
@@ -142,8 +146,19 @@ export const TelemetryExportPanel: React.FC<TelemetryExportPanelProps> = ({
 
   const handleExportPdf = () => {
     const audit = runQolbu8StageAudit(liveMetrics.drawCalls, effectiveTotalHeapMb);
-    exportBuildAnalysisPdf(project, builds, computedTests, audit);
-    onShareFeedback('Automated PDF Build Analysis Report exported.');
+    exportBuildAnalysisPdf(project, builds, computedTests, audit, {
+      fps: liveMetrics.fps,
+      cpuMs: liveMetrics.cpuMs,
+      gpuMs: liveMetrics.gpuMs,
+      drawCalls: liveMetrics.drawCalls,
+      triangles: liveMetrics.triangles,
+      memoryMb: effectiveTotalHeapMb,
+      texturesMb: effectiveTexturesMb,
+      meshesMb: effectiveMeshesMb,
+      audioMb: effectiveAudioMb,
+      runtimeMb: effectiveRuntimeMb,
+    });
+    onShareFeedback('Automated Mobile CPU/Memory & Binary Optimization PDF Report exported.');
   };
 
   const handleSocialShare = async () => {
@@ -409,7 +424,7 @@ export const TelemetryExportPanel: React.FC<TelemetryExportPanelProps> = ({
               <div
                 key={stage.id}
                 data-testid={`cicd-stage-${stage.id}`}
-                className={`rounded-xl border ${borderColor} bg-slate-50 dark:bg-slate-950/60 p-3.5 text-xs space-y-1.5`}
+                className={`min-w-0 overflow-hidden rounded-xl border ${borderColor} bg-slate-50 dark:bg-slate-950/60 p-3.5 text-xs space-y-1.5`}
               >
                 <div className="flex items-center justify-between gap-2 font-mono text-[11px]">
                   <span className="font-bold text-amber-600 dark:text-amber-400">
@@ -420,8 +435,8 @@ export const TelemetryExportPanel: React.FC<TelemetryExportPanelProps> = ({
                   </span>
                 </div>
                 <div className="font-semibold text-slate-900 dark:text-white">{stage.name}</div>
-                <p className="text-slate-600 dark:text-slate-300 leading-snug">{stage.summary}</p>
-                <div className="pt-1 font-mono text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
+                <p className="text-slate-600 dark:text-slate-300 leading-snug break-words">{stage.summary}</p>
+                <div className="pt-1 font-mono text-[10px] text-slate-500 dark:text-slate-400 tabular-nums break-all leading-relaxed">
                   {stage.metrics.join(' · ')}
                 </div>
               </div>
@@ -503,6 +518,37 @@ export const TelemetryExportPanel: React.FC<TelemetryExportPanelProps> = ({
             </div>
           </div>
         )}
+
+        {/* Binary Size Optimization & Mobile PDF Summary Strip */}
+        <div
+          data-testid="binary-size-opt-card"
+          className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 p-3.5 text-xs flex flex-wrap items-center justify-between gap-3"
+        >
+          <div className="space-y-1">
+            <div className="font-mono text-[11px] uppercase text-amber-600 dark:text-amber-400">
+              Binary Size Optimization &amp; Mobile PDF Envelope
+            </div>
+            <div className="font-mono text-[11px] text-slate-700 dark:text-slate-300 tabular-nums">
+              Web Gzip: <strong>{binaryOpt.projectedWebGzipKb} KB</strong> · Android R8 APK: <strong>{binaryOpt.projectedApkMb} MB</strong> · Win64 EXE: <strong>{binaryOpt.projectedExeKb.toLocaleString()} KB</strong> · Savings: <strong className="text-emerald-600 dark:text-emerald-400">-{binaryOpt.estimatedSavingsPct}%</strong>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1 font-mono text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+              {(ciReport?.taskQueueReport?.compileUnlocked ?? project.taskQueueReport?.compileUnlocked ?? true)
+                ? 'QA TASK QUEUE: UNLOCKED'
+                : 'QA TASK QUEUE: BLOCKED'}
+            </span>
+            <button
+              type="button"
+              data-testid="cicd-export-mobile-pdf-btn"
+              onClick={handleExportPdf}
+              className="inline-flex h-8 items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-amber-500/50 bg-amber-500/15 px-3 text-xs font-semibold text-amber-700 dark:text-amber-300 hover:bg-amber-500/25"
+            >
+              <FileDown className="h-3.5 w-3.5" />
+              Mobile CPU/Mem PDF
+            </button>
+          </div>
+        </div>
       </div>
 
       {/* Interactive 16GB Desktop vs 280MB Itel A70 Memory Budget Visualizer */}
@@ -514,7 +560,7 @@ export const TelemetryExportPanel: React.FC<TelemetryExportPanelProps> = ({
             </p>
             <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-white flex items-center gap-2">
               <HardDrive className="h-4 w-4 text-amber-500" />
-              16GB Desktop Envelope vs 280MB Itel A70 Allocator
+              16GB Desktop Envelope vs 280MB Warn / {QOLBU_CONSTANTS.HARD_MEMORY_LIMIT_MB}MB Hard Cap Allocator
             </h2>
           </div>
 
@@ -528,7 +574,7 @@ export const TelemetryExportPanel: React.FC<TelemetryExportPanelProps> = ({
                   : 'border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300'
               }`}
             >
-              Itel A70 (280 MB Cap)
+              Itel A70 (280W / {QOLBU_CONSTANTS.HARD_MEMORY_LIMIT_MB}MB Max)
             </button>
             <button
               type="button"
@@ -1089,8 +1135,8 @@ export const TelemetryExportPanel: React.FC<TelemetryExportPanelProps> = ({
                   onChange={(e) => {
                     const file = e.target.files?.[0];
                     if (!file) return;
-                    if (file.size > 2 * 1024 * 1024) {
-                      onShareFeedback('Project JSON exceeds 2 MB safety limit.');
+                    if (file.size > 512 * 1024) {
+                      onShareFeedback('Project JSON exceeds 512 KB Security Quarantine ceiling.');
                       return;
                     }
                     const reader = new FileReader();

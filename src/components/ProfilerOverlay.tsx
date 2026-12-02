@@ -22,6 +22,7 @@ export const ProfilerOverlay: React.FC<ProfilerOverlayProps> = ({
   const dcElRef = useRef<HTMLSpanElement | null>(null);
   const memBreakElRef = useRef<HTMLDivElement | null>(null);
   const vtStatsElRef = useRef<HTMLDivElement | null>(null);
+  const powerSaveElRef = useRef<HTMLSpanElement | null>(null);
   const texBarElRef = useRef<HTMLDivElement | null>(null);
   const meshBarElRef = useRef<HTMLDivElement | null>(null);
   const audioBarElRef = useRef<HTMLDivElement | null>(null);
@@ -53,6 +54,12 @@ export const ProfilerOverlay: React.FC<ProfilerOverlayProps> = ({
           const vtCap = m.vramBudgetMb ?? 160;
           const evicted = m.vtEvictedCount ?? 0;
           vtStatsElRef.current.textContent = `VT ${m.texturesMb.toFixed(0)}/${vtCap}MB · ${evicted} Evicted (<1GB)`;
+        }
+        if (powerSaveElRef.current) {
+          powerSaveElRef.current.textContent = m.powerSave ? 'PowerSave 20Hz' : '30Hz Eco';
+          powerSaveElRef.current.className = m.powerSave
+            ? 'font-mono text-[10px] font-bold text-amber-400'
+            : 'font-mono text-[10px] text-slate-400';
         }
 
         const cap = QOLBU_CONSTANTS.MEMORY_BUDGET_MB;
@@ -96,14 +103,14 @@ export const ProfilerOverlay: React.FC<ProfilerOverlayProps> = ({
     <aside
       data-testid="profiler-overlay"
       aria-label="Zero-GC Live Runtime Profiler"
-      className="pointer-events-auto absolute top-24 sm:top-16 right-2 sm:right-3 z-20 w-48 sm:w-60 rounded-xl border border-slate-700 bg-slate-950/92 p-2 sm:p-2.5 text-[11px] text-slate-100 shadow-lg"
+      className="hidden sm:block pointer-events-auto absolute top-16 right-3 z-20 w-60 rounded-xl border border-slate-700 bg-slate-950/92 p-2.5 text-[11px] text-slate-100 shadow-lg"
     >
       <div className="flex items-center justify-between border-b border-slate-800 pb-1.5 mb-2">
         <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-amber-400">
           Zero-GC Profiler
         </span>
-        <span className="font-mono text-[10px] text-slate-400">
-          {qualityPreset === 'itel_a70_eco' ? 'Itel A70' : qualityPreset === 'hd_stylized' ? 'HD' : 'Desktop'}
+        <span ref={powerSaveElRef} data-testid="profiler-powersave-badge" className="font-mono text-[10px] text-slate-400">
+          {qualityPreset === 'itel_a70_eco' ? '30Hz Eco' : qualityPreset === 'hd_stylized' ? 'HD' : 'Desktop'}
         </span>
       </div>
 
