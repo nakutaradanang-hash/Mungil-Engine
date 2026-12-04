@@ -106,11 +106,13 @@ export function evaluateOriginRebase(
 }
 
 /**
- * Zero-GC Structure-of-Arrays ECS Pool (128 Entities max for Itel A70).
+ * Zero-GC Structure-of-Arrays ECS Pool (128 Entities max for Itel A70)
+ * upgraded with 16-bit generation handle validation (portable-core pattern) to block stale handle use-after-free.
  */
 export class SoAWorld {
   readonly capacity: number;
   readonly active: Uint8Array;
+  readonly generations: Uint16Array;
   readonly posX: Float32Array;
   readonly posY: Float32Array;
   readonly posZ: Float32Array;
@@ -121,9 +123,11 @@ export class SoAWorld {
   private freeTop: number;
   activeCount = 0;
 
-  constructor(capacity = QOLBU_CONSTANTS.MAX_ENTITIES) {
+  constructor(capacity: number = QOLBU_CONSTANTS.MAX_ENTITIES) {
     this.capacity = capacity;
     this.active = new Uint8Array(capacity);
+    this.generations = new Uint16Array(capacity);
+    this.generations.fill(1);
     this.posX = new Float32Array(capacity);
     this.posY = new Float32Array(capacity);
     this.posZ = new Float32Array(capacity);
@@ -154,9 +158,38 @@ export class SoAWorld {
   free(id: number): boolean {
     if (id < 0 || id >= this.capacity || this.active[id] === 0) return false;
     this.active[id] = 0;
+    const nextGen = this.generations[id] >= 0xffff ? 1 : this.generations[id] + 1;
+    this.generations[id] = nextGen;
     this.freeStack[this.freeTop++] = id;
     this.activeCount -= 1;
     return true;
+  }
+
+  /** Allocates a packed 32-bit generational handle: (generation << 16) | index. Returns 0 when full. */
+  allocHandle(): number {
+    const id = this.alloc();
+    if (id < 0) return 0;
+    return (((this.generations[id] & 0xffff) << 16) | (id & 0xffff)) >>> 0;
+  }
+
+  unpackHandleIndex(handle: number): number {
+    return handle & 0xffff;
+  }
+
+  unpackHandleGeneration(handle: number): number {
+    return (handle >>> 16) & 0xffff;
+  }
+
+  isHandleAlive(handle: number): boolean {
+    if (!Number.isInteger(handle) || handle <= 0) return false;
+    const id = handle & 0xffff;
+    const gen = (handle >>> 16) & 0xffff;
+    return id >= 0 && id < this.capacity && this.active[id] === 1 && gen > 0 && this.generations[id] === gen;
+  }
+
+  freeHandle(handle: number): boolean {
+    if (!this.isHandleAlive(handle)) return false;
+    return this.free(handle & 0xffff);
   }
 }
 
@@ -727,4 +760,337 @@ export function runMungilV7SmokeTest(): MungilV7SmokeTestReport {
       : 'MungilV7 Smoke Test FAILED constraint.',
   };
 }
+
+export interface FixedStepClockOptions {
+  stepSec?: number;
+  maxDeltaSec?: number;
+  maxSubsteps?: number;
+}
+
+/**
+ * Deterministic Fixed-Timestep Accumulator with spiral-of-death cap (adopted from MungilEngine core).
+ */
+export class FixedStepClock {
+  readonly stepSec: number;
+  readonly maxDeltaSec: number;
+  readonly maxSubsteps: number;
+  private accumulatorSec = 0;
+  private lastTimestampMs: number | null = null;
+  private paused = false;
+  droppedBacklogSec = 0;
+  totalSubsteps = 0;
+
+  constructor(options: FixedStepClockOptions = {}) {
+    const rawStep = options.stepSec ?? 1 / 30;
+    this.stepSec = Number.isFinite(rawStep) && rawStep > 0 ? Math.min(0.1, Math.max(0.004, rawStep)) : 1 / 30;
+    const rawMaxDelta = options.maxDeltaSec ?? 0.1;
+    this.maxDeltaSec =
+      Number.isFinite(rawMaxDelta) && rawMaxDelta > 0 ? Math.min(0.25, Math.max(this.stepSec, rawMaxDelta)) : 0.1;
+    const rawSub = options.maxSubsteps ?? 3;
+    this.maxSubsteps = Number.isFinite(rawSub) && rawSub >= 1 ? Math.min(8, Math.floor(rawSub)) : 3;
+  }
+
+  pause(): void {
+    this.paused = true;
+    this.accumulatorSec = 0;
+    this.lastTimestampMs = null;
+  }
+
+  resume(nowMs?: number): void {
+    this.paused = false;
+    this.accumulatorSec = 0;
+    this.lastTimestampMs = typeof nowMs === 'number' && Number.isFinite(nowMs) ? nowMs : null;
+  }
+
+  isPaused(): boolean {
+    return this.paused;
+  }
+
+  reset(nowMs?: number): void {
+    this.accumulatorSec = 0;
+    this.droppedBacklogSec = 0;
+    this.lastTimestampMs = typeof nowMs === 'number' && Number.isFinite(nowMs) ? nowMs : null;
+  }
+
+  tick(
+    nowMs: number,
+    onStep: (dtSec: number) => void,
+    explicitDeltaSec?: number
+  ): { stepsRun: number; alpha: number; rawDeltaSec: number } {
+    if (this.paused) {
+      this.lastTimestampMs = Number.isFinite(nowMs) ? nowMs : this.lastTimestampMs;
+      return { stepsRun: 0, alpha: 0, rawDeltaSec: 0 };
+    }
+
+    let deltaSec = 0;
+    if (typeof explicitDeltaSec === 'number') {
+      deltaSec = Number.isFinite(explicitDeltaSec) ? Math.max(0, explicitDeltaSec) : 0;
+    } else if (Number.isFinite(nowMs)) {
+      if (this.lastTimestampMs === null) {
+        this.lastTimestampMs = nowMs;
+        deltaSec = this.stepSec;
+      } else {
+        deltaSec = Math.max(0, (nowMs - this.lastTimestampMs) / 1000);
+        this.lastTimestampMs = nowMs;
+      }
+    }
+
+    const clampedDelta = Math.min(this.maxDeltaSec, deltaSec);
+    this.accumulatorSec += clampedDelta;
+
+    let stepsRun = 0;
+    while (this.accumulatorSec >= this.stepSec && stepsRun < this.maxSubsteps) {
+      onStep(this.stepSec);
+      this.accumulatorSec -= this.stepSec;
+      stepsRun += 1;
+      this.totalSubsteps += 1;
+    }
+
+    if (this.accumulatorSec >= this.stepSec) {
+      this.droppedBacklogSec += this.accumulatorSec;
+      this.accumulatorSec = 0;
+    }
+
+    return {
+      stepsRun,
+      alpha: this.accumulatorSec / this.stepSec,
+      rawDeltaSec: clampedDelta,
+    };
+  }
+}
+
+/**
+ * Idempotent RAII cleanup & DOM listener scope (prevents event/timer leaks across mounts).
+ */
+export class ResourceScope {
+  private readonly cleanups: Array<() => void> = [];
+  private disposed = false;
+
+  isDisposed(): boolean {
+    return this.disposed;
+  }
+
+  add(cleanup: () => void): () => void {
+    if (this.disposed) {
+      try {
+        cleanup();
+      } catch {
+        // ignore cleanup fault after disposal
+      }
+      return () => undefined;
+    }
+    this.cleanups.push(cleanup);
+    let removed = false;
+    return () => {
+      if (removed) return;
+      removed = true;
+      const idx = this.cleanups.indexOf(cleanup);
+      if (idx >= 0) {
+        this.cleanups.splice(idx, 1);
+      }
+      try {
+        cleanup();
+      } catch {
+        // isolate individual teardown errors
+      }
+    };
+  }
+
+  on<K extends keyof WindowEventMap>(
+    target: EventTarget,
+    type: K | string,
+    listener: EventListenerOrEventListenerObject,
+    options?: boolean | AddEventListenerOptions
+  ): () => void {
+    if (this.disposed) return () => undefined;
+    target.addEventListener(type, listener, options);
+    return this.add(() => {
+      target.removeEventListener(type, listener, options);
+    });
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    while (this.cleanups.length > 0) {
+      const fn = this.cleanups.pop();
+      if (!fn) continue;
+      try {
+        fn();
+      } catch {
+        // continue disposing remaining resources
+      }
+    }
+  }
+}
+
+/**
+ * Bounded Undo/Redo snapshot history (capped 2..100 entries to stay safe on 3GB Android phones).
+ */
+export class UndoRedoHistory<T> {
+  readonly maxEntries: number;
+  private past: T[] = [];
+  private future: T[] = [];
+  private present: T;
+
+  constructor(initialState: T, maxEntries = 30) {
+    this.maxEntries = Math.max(2, Math.min(100, Math.floor(maxEntries)));
+    this.present = this.clone(initialState);
+  }
+
+  private clone(val: T): T {
+    return JSON.parse(JSON.stringify(val)) as T;
+  }
+
+  current(): T {
+    return this.present;
+  }
+
+  canUndo(): boolean {
+    return this.past.length > 0;
+  }
+
+  canRedo(): boolean {
+    return this.future.length > 0;
+  }
+
+  counts(): { past: number; future: number } {
+    return { past: this.past.length, future: this.future.length };
+  }
+
+  push(nextState: T): T {
+    this.past.push(this.clone(this.present));
+    if (this.past.length > this.maxEntries) {
+      this.past.shift();
+    }
+    this.present = this.clone(nextState);
+    this.future = [];
+    return this.present;
+  }
+
+  undo(): T | null {
+    if (this.past.length === 0) return null;
+    this.future.push(this.clone(this.present));
+    const prev = this.past.pop()!;
+    this.present = this.clone(prev);
+    return this.present;
+  }
+
+  redo(): T | null {
+    if (this.future.length === 0) return null;
+    this.past.push(this.clone(this.present));
+    const next = this.future.pop()!;
+    this.present = this.clone(next);
+    return this.present;
+  }
+
+  reset(state: T): void {
+    this.past = [];
+    this.future = [];
+    this.present = this.clone(state);
+  }
+}
+
+export type CompatibilityTierId = 'T0' | 'T1' | 'T2' | 'T3';
+
+export interface DeviceCompatibilityProbe {
+  isLowRamDevice?: boolean;
+  deviceMemoryGb: number;
+  cpuCores: number;
+  webgl2Available: boolean;
+  webgpuAvailable?: boolean;
+  isSoftwareGl?: boolean;
+}
+
+export interface RuntimeCompatibilityProfile {
+  tier: CompatibilityTierId;
+  simHz: 30 | 60;
+  targetFps: 30 | 60;
+  preferredBackend: 'Canvas2D' | 'WebGL2' | 'WebGPU';
+  maxEntities: number;
+  maxParticles: number;
+  maxAudioVoices: number;
+  maxTexturePx: 256 | 512 | 1024 | 2048;
+  shadowsEnabled: boolean;
+  postProcessEnabled: boolean;
+  reason: string;
+}
+
+export function detectCompatibilityTier(probe: DeviceCompatibilityProbe): CompatibilityTierId {
+  if (probe.isSoftwareGl || !probe.webgl2Available) {
+    return 'T0';
+  }
+  if (probe.isLowRamDevice || probe.deviceMemoryGb <= 3 || probe.cpuCores <= 4) {
+    return 'T1';
+  }
+  if (probe.webgpuAvailable && probe.deviceMemoryGb >= 8 && probe.cpuCores >= 8) {
+    return 'T3';
+  }
+  return probe.deviceMemoryGb >= 6 ? 'T2' : 'T1';
+}
+
+export function resolveRuntimeCompatibilityProfile(
+  probe: DeviceCompatibilityProbe
+): RuntimeCompatibilityProfile {
+  const tier = detectCompatibilityTier(probe);
+  if (tier === 'T0') {
+    return {
+      tier,
+      simHz: 30,
+      targetFps: 30,
+      preferredBackend: probe.webgl2Available ? 'WebGL2' : 'Canvas2D',
+      maxEntities: 64,
+      maxParticles: 24,
+      maxAudioVoices: 8,
+      maxTexturePx: 256,
+      shadowsEnabled: false,
+      postProcessEnabled: false,
+      reason: 'Software GL or no WebGL2: Canvas2D/minimal shader path with zero shadow passes',
+    };
+  }
+  if (tier === 'T1') {
+    return {
+      tier,
+      simHz: 30,
+      targetFps: 30,
+      preferredBackend: 'WebGL2',
+      maxEntities: QOLBU_CONSTANTS.MAX_ENTITIES,
+      maxParticles: QOLBU_CONSTANTS.POOL_PARTICLE,
+      maxAudioVoices: 12,
+      maxTexturePx: 512,
+      shadowsEnabled: false,
+      postProcessEnabled: false,
+      reason: 'Low-entry mobile (Itel A70 / <=3GB RAM): 30Hz eco loop, 512px ASTC atlas, 12 audio voices',
+    };
+  }
+  if (tier === 'T2') {
+    return {
+      tier,
+      simHz: 60,
+      targetFps: 60,
+      preferredBackend: 'WebGL2',
+      maxEntities: 192,
+      maxParticles: 96,
+      maxAudioVoices: 16,
+      maxTexturePx: 1024,
+      shadowsEnabled: true,
+      postProcessEnabled: false,
+      reason: 'Mid-tier WebGL2 hardware: 60Hz sim, 1024px shadows enabled',
+    };
+  }
+  return {
+    tier,
+    simHz: 60,
+    targetFps: 60,
+    preferredBackend: probe.webgpuAvailable ? 'WebGPU' : 'WebGL2',
+    maxEntities: 256,
+    maxParticles: 128,
+    maxAudioVoices: 16,
+    maxTexturePx: 2048,
+    shadowsEnabled: true,
+    postProcessEnabled: true,
+    reason: 'High-tier desktop/flagship GPU: full shadows, 2048px textures, and post-processing',
+  };
+}
+
 

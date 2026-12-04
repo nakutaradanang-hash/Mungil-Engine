@@ -312,6 +312,7 @@ export interface GameRuntimeConfig {
   sceneBiome?: string;
   playerMoves?: string[];
   controlScheme?: string;
+  creativeDna?: CreativeGameDna;
 }
 
 export interface AtlasTileSpec {
@@ -748,6 +749,9 @@ export interface StudioProjectState {
   creativeSpec?: CreativeSpecV2Audit;
   taskQueueReport?: MultiAgentTaskQueueReport;
   masterSnapshot?: MasterOrchestrationSnapshot;
+  formalProtocolResult?: FormalMultiAgentPipelineResult;
+  top100EngineResearch?: Top100EngineResearchReport;
+  creativeDna?: CreativeGameDna;
 }
 
 export type CiCdTargetPlatform = 'all' | 'android_apk' | 'desktop_exe';
@@ -887,13 +891,17 @@ export interface VirtualTextureBudgetStats {
   under1GbCap: boolean;
 }
 
-export type BuildAuditorCategory = 'dead_code' | 'double_constructor' | 'asset_budget';
+export type BuildAuditorCategory =
+  | 'dead_code'
+  | 'double_constructor'
+  | 'asset_budget'
+  | 'deprecated_api';
 
 export interface BuildAuditorFinding {
   id: string;
   category: BuildAuditorCategory;
   severity: 'warning' | 'error';
-  source: 'stateMachine.ts' | 'assetConfig';
+  source: 'stateMachine.ts' | 'assetConfig' | 'generatedCode';
   symbol: string;
   message: string;
   remediation: string;
@@ -909,6 +917,7 @@ export interface BuildAuditorReport {
   deadCodeCount: number;
   doubleConstructorCount: number;
   assetBudgetCount: number;
+  deprecatedApiCount?: number;
   findings: BuildAuditorFinding[];
   summaryTitle: string;
   summaryBody: string;
@@ -1205,43 +1214,411 @@ export interface MasterOrchestrationSnapshot {
   syncedAt: string;
 }
 
-export type MasterSubsystemId = 'gdd_generator' | 'asset_pipeline' | 'logic_agents';
-
-export interface MasterTaskDispatchRecord {
-  taskId: string;
-  subsystem: MasterSubsystemId;
-  agentLabel: string;
-  wave: 1 | 2 | 3;
-  priority: 'critical' | 'high';
-  status: 'completed' | 'auto_repaired' | 'blocked';
-  inputChecksum: string;
-  outputChecksum: string;
-  deliverableSummary: string;
-  durationMs: number;
+export interface DeprecatedCodeFinding {
+  id: string;
+  file: string;
+  line: number;
+  api: string;
+  severity: 'warning' | 'error';
+  replacement: string;
+  snippet: string;
 }
 
-export interface MasterConsistencyCheck {
+export interface DeprecatedCodeScanReport {
+  clean: boolean;
+  errorCount: number;
+  warningCount: number;
+  scannedFiles: number;
+  findings: DeprecatedCodeFinding[];
+}
+
+export type CrashLogSource =
+  | 'runtime_error'
+  | 'unhandled_rejection'
+  | 'error_boundary'
+  | 'build_failure'
+  | 'cicd_gate';
+
+export interface CrashLogEntry {
   id: string;
-  modulePair: string;
+  source: CrashLogSource;
+  severity: 'warning' | 'error' | 'critical';
+  versionTag: string;
+  message: string;
+  stack: string;
+  context: string;
+  notified: boolean;
+  resolved: boolean;
+  timestamp: string;
+}
+
+export interface GeneratedGameLibraryItem {
+  id: string;
+  title: string;
+  genre: string;
+  projectionMode: ProjectionMode;
+  variationSeed: number;
+  variationTag: string;
+  prompt: string;
+  createdAt: string;
+  project: StudioProjectState;
+}
+
+export type Top100EngineCategory =
+  | 'aaa_3d'
+  | 'oss_3d_webgl'
+  | 'indie_2d_mobile'
+  | 'html5_micro'
+  | 'rpg_narrative'
+  | 'voxel_fantasy_native';
+
+export interface Top100CraftPillars {
+  graphicsArt: string;
+  audiovisual: string;
+  storyPlot: string;
+  gameMechanics: string;
+  uiUx: string;
+  ioPersistence: string;
+  aiArchitecture: string;
+}
+
+export interface Top100EngineEntry {
+  rank: number;
+  id: string;
+  name: string;
+  category: Top100EngineCategory;
+  platforms: Array<'Desktop' | 'Mobile' | 'Web' | 'Console'>;
+  dimensions: '2D' | '2.5D' | '3D' | '2D/2.5D' | '2D/3D' | '3D/2D' | '2D/2.5D/3D';
+  primaryLang: string;
+  license: string;
+  mobileFootprintScore: number; // 1 (heavy desktop) .. 10 (ultra-light mobile / Itel A70 ready)
+  desktopPowerScore: number; // 1 .. 10
+  renderPipeline: string;
+  formatsSupported: string[];
+  flagshipShippedTrait: string;
+  mungilAdapterStrategy: string;
+}
+
+export interface UniversalAssetAdapterEntry {
+  sourceFamily: string;
+  extensions: string[];
+  targetQolbuModule: 'Mesh/LOD' | 'VirtualTexture/Atlas' | 'AudioPool' | 'FSM/Bytecode' | 'Scene/Map';
+  normalizationRule: string;
+  mobileBudgetGuard: string;
+}
+
+export interface Top100EngineMatchScore {
+  engine: Top100EngineEntry;
+  fitScore: number; // 0 .. 100
+  mobileFit: number;
+  desktopFit: number;
+  extractedPattern: string;
+}
+
+export interface Top100EngineResearchReport {
+  researchId: string;
+  promptQuery: string;
+  targetDeviceMode: 'mobile_low_entry' | 'desktop_ultra' | 'cross_platform';
+  dimensionMode: ProjectionMode;
+  enginesScanned: number;
+  topMatchedEngines: Top100EngineMatchScore[];
+  synthesizedCraftPillars: Top100CraftPillars;
+  compatibleAdapters: UniversalAssetAdapterEntry[];
+  efficiencyGainSummary: string;
+  recommendedRuntimeOverrides: Partial<GameRuntimeConfig>;
+  generatedAt: string;
+}
+
+export type FormalAgentRoleId =
+  | 'GDD_GENERATOR'
+  | 'STYLE_BIBLE'
+  | 'CODE_GEN_LOGIC'
+  | 'CODE_GEN_RENDER'
+  | 'CODE_GEN_PLATFORM'
+  | 'SYNC_COORDINATOR'
+  | 'QA_VERIFIER';
+
+export type FormalPipelineStageId =
+  | 'gdd_generation'
+  | 'style_bible_lock'
+  | 'asset_adaptation'
+  | 'code_generation'
+  | 'qa_verification'
+  | 'sync_barrier';
+
+export type FormalProtocolIntent =
+  | 'EMIT_GDD_CONTRACT'
+  | 'LOCK_DESIGN_TOKENS'
+  | 'BIND_ENGINE_ADAPTER'
+  | 'EMIT_FSM_AND_BYTECODE'
+  | 'SYNC_BARRIER_COMMIT'
+  | 'DRIFT_REJECT'
+  | 'AUTO_REPAIR_ACK';
+
+export interface FormalProtocolPacket {
+  messageId: string;
+  protocolVersion: 'QOLBU-MAP-v14.0';
+  correlationId: string;
+  sequence: number;
+  stage: FormalPipelineStageId;
+  sender: FormalAgentRoleId;
+  receiver: FormalAgentRoleId;
+  intent: FormalProtocolIntent;
+  topic: string;
+  payloadHash: string;
+  designTokenHash: string;
+  requiresAck: boolean;
+  ackReceived: boolean;
+  latencyMs: number;
+  summary: string;
+  timestamp: string;
+}
+
+export interface SyncStageInvariantCheck {
+  id: string;
+  stagePair: string;
   invariant: string;
   passed: boolean;
   autoRepaired: boolean;
+  blocking: boolean;
   detail: string;
 }
 
-export interface MasterOrchestrationSnapshot {
-  controllerId: string;
-  controllerVersion: 'QOLBU-MASTER-v13.4';
-  status: 'synchronized' | 'repaired' | 'drift_blocked';
-  stateConsistent: boolean;
-  driftDetectedCount: number;
-  driftRepairedCount: number;
-  masterIntegritySeal: string;
+export interface EventDrivenSyncSnapshot {
+  syncId: string;
+  protocolVersion: 'QOLBU-MAP-v14.0';
+  correlationId: string;
+  barrierSealed: boolean;
   designTokenHash: string;
   stateChecksum: string;
-  tasks: MasterTaskDispatchRecord[];
-  consistencyChecks: MasterConsistencyCheck[];
-  blockingReasons: string[];
-  syncedAt: string;
+  engineResearchSeal: string;
+  driftDetectedCount: number;
+  driftRepairedCount: number;
+  activeTopics: string[];
+  invariants: SyncStageInvariantCheck[];
+  lastCommittedAt: string;
 }
+
+export interface FormalMultiAgentPipelineResult {
+  protocolVersion: 'QOLBU-MAP-v14.0';
+  status: 'barrier_sealed' | 'repaired_and_sealed' | 'blocked';
+  blockedReasons: string[];
+  packets: FormalProtocolPacket[];
+  syncSnapshot: EventDrivenSyncSnapshot;
+  engineResearch: Top100EngineResearchReport;
+  protocolSpecMarkdown: string;
+}
+
+export type PipelineProtocolRoleName =
+  | 'GDD Generator'
+  | 'Style Bible'
+  | 'Code Execution'
+  | 'Quality Assurance';
+
+export interface PipelineProtocolHop {
+  sequence: number;
+  from: PipelineProtocolRoleName;
+  to: PipelineProtocolRoleName;
+  topic: string;
+  channel: NonNullable<EventBusMessage['channel']>;
+  latencyMs: number;
+  designTokenHash: string;
+  payloadSummary: string;
+  validated: boolean;
+}
+
+export interface EventDrivenPipelineArchitectureTrace {
+  architectureId: string;
+  protocolVersion: 'QOLBU-EDP-v13.5';
+  correlationId: string;
+  designTokenHash: string;
+  styleBibleConsistent: boolean;
+  totalLatencyMs: number;
+  feedbackRounds: number;
+  autoRepairedIssues: string[];
+  finalStatus: 'converged' | 'repaired' | 'blocked';
+  roles: Array<{
+    role: PipelineProtocolRoleName;
+    alias: string;
+    subscribedTopics: string[];
+    publishedTopic: string;
+    checksum: string;
+    status: 'verified' | 'repaired' | 'blocked';
+  }>;
+  hops: PipelineProtocolHop[];
+}
+
+export type CreativeCrestStyle = 'blade_fin' | 'twin_horns' | 'halo_crown' | 'hood_crest';
+export type CreativeWeaponStyle = 'katana_arc' | 'twin_glaive' | 'pulse_halberd' | 'runic_gauntlet';
+export type CreativeNpcBtPolicy =
+  | 'rush_ambush'
+  | 'spiral_feint'
+  | 'kiting_orbit'
+  | 'siege_volley'
+  | 'phase_stalker';
+export type CreativeNpcSilhouette = 'spiked_octa' | 'twin_blade' | 'monolith_spire' | 'razor_wing';
+export type CreativeObjectiveVariant =
+  | 'shard_harvest'
+  | 'relic_purge'
+  | 'beacon_overcharge'
+  | 'chrono_ascension';
+export type CreativeHudStyle = 'tactical_corners' | 'imperial_crest' | 'cyber_rail';
+export type CreativeVitalityShape = 'pentagon' | 'diamond' | 'hexagon' | 'chevron';
+export type CreativeDashStyle = 'flash_blink' | 'aegis_parry' | 'kinetic_ram';
+export type CreativePillarSilhouette = 'octagonal_obelisk' | 'stepped_monolith' | 'twisted_spire';
+export type CreativeFloorPattern = 'hex_tiles' | 'basalt_slabs' | 'circuit_grid' | 'sandstone_blocks';
+export type CreativeLeadWaveform = 'triangle' | 'sawtooth' | 'square' | 'sine';
+
+export interface CreativeCharacterDna {
+  heroName: string;
+  archetypeTitle: string;
+  heightScale: number;
+  shoulderScale: number;
+  crestStyle: CreativeCrestStyle;
+  weaponStyle: CreativeWeaponStyle;
+  armorHex: string;
+  trimHex: string;
+  capeHex: string;
+  coreHex: string;
+  passivePerk: string;
+}
+
+export interface CreativeNpcArchetypeDna {
+  id: string;
+  displayName: string;
+  role: 'chaser' | 'flanker' | 'turret';
+  btPolicy: CreativeNpcBtPolicy;
+  silhouette: CreativeNpcSilhouette;
+  hullHex: string;
+  glowHex: string;
+  scale: number;
+  speedMul: number;
+  flankAngleDeg: number;
+  kiteRadius: number;
+  telegraphSec: number;
+  cooldownSec: number;
+  aggression: number;
+  burstCount: number;
+}
+
+export interface CreativeGameplayDna {
+  objectiveVariant: CreativeObjectiveVariant;
+  objectiveNoun: string;
+  activeMutatorId: string;
+  activeMutatorLabel: string;
+  mutatorEffectSummary: string;
+  pickupRadius: number;
+  parryHealHp: number;
+  bonusScorePerPickup: number;
+}
+
+export interface CreativeUiDna {
+  hudStyle: CreativeHudStyle;
+  vitalityShape: CreativeVitalityShape;
+  badgeTitle: string;
+  oracleLines: string[];
+}
+
+export interface CreativeAiDirectorDna {
+  attackTokenCap: 1 | 2 | 3;
+  wavePacingMode: 'escalating_ambush' | 'tactical_cadence' | 'relentless_pressure';
+  aggressionScale: number;
+  feintProbability: number;
+  coordinationSummary: string;
+}
+
+export interface CreativeIoControlDna {
+  profileName: string;
+  coyoteMs: number;
+  inputBufferMs: number;
+  dashStyle: CreativeDashStyle;
+  dashCooldownSec: number;
+  cameraRigLabel: string;
+}
+
+export interface CreativeGraphicDna {
+  biomeLabel: string;
+  sunElevationDeg: number;
+  sunAzimuthDeg: number;
+  lumenGiIntensity: number;
+  pillarSilhouette: CreativePillarSilhouette;
+  floorPattern: CreativeFloorPattern;
+}
+
+export interface CreativeArtSpriteDna {
+  styleVariant: SpriteStyleKind;
+  faceShape: SpriteFaceShape;
+  expression: SpriteExpression;
+  hairStyle: SpriteDrawingBrief['hairStyle'];
+  hairColorHex: string;
+  eyeColorHex: string;
+  outfitColorHex: string;
+  skinToneHex: string;
+  ditherEnabled: boolean;
+  paletteMoodName: string;
+}
+
+export interface CreativeMusicDna {
+  euclideanPulses: number;
+  euclideanSteps: number;
+  euclideanRotation: number;
+  euclideanPattern: number[];
+  markovSeed: number;
+  melodyMotif: number[];
+  leadWaveform: CreativeLeadWaveform;
+  bassWaveform: 'sine' | 'triangle';
+  harmonicIntervalRatio: number;
+  swingPct: number;
+  grooveLabel: string;
+}
+
+export interface CreativeAudiovisualDna {
+  hitstopMs: number;
+  cameraTraumaScale: number;
+  particleBurstCount: number;
+  waterCausticsStrength: number;
+  chaosClothWind: number;
+  sfxPitchShift: number;
+  hdrBloomStrength: number;
+}
+
+export interface CreativePhysicsDna {
+  physicsArchetypeLabel: string;
+  gravity: number;
+  moveSpeed: number;
+  jumpForce: number;
+  dashMultiplier: number;
+  airControlFactor: number;
+  staminaRegenPerSec: number;
+  knockbackForce: number;
+}
+
+export interface CreativeMechanicsDna {
+  primaryVerb: string;
+  secondaryVerb: string;
+  synergyComboLabel: string;
+  mechanicsTags: string[];
+}
+
+export interface CreativeGameDna {
+  dnaId: string;
+  creativeSeed: number;
+  noveltyDistanceScore: number;
+  promptThemeInspiration: string;
+  character: CreativeCharacterDna;
+  npcs: CreativeNpcArchetypeDna[];
+  gameplay: CreativeGameplayDna;
+  ui: CreativeUiDna;
+  ai: CreativeAiDirectorDna;
+  io: CreativeIoControlDna;
+  graphic: CreativeGraphicDna;
+  art: CreativeArtSpriteDna;
+  music: CreativeMusicDna;
+  audiovisual: CreativeAudiovisualDna;
+  physics: CreativePhysicsDna;
+  mechanics: CreativeMechanicsDna;
+}
+
+
+
 

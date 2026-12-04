@@ -1,4 +1,5 @@
 import type {
+  CreativeArtSpriteDna,
   GeneratedSpriteAtlasResult,
   SpriteAtlasFrameEntry,
   SpriteColorPalette,
@@ -90,7 +91,8 @@ export function buildHueShiftedPalette(
 
 export function parsePromptToDrawingBrief(
   promptText: string,
-  styleBible?: StyleBibleSpec
+  styleBible?: StyleBibleSpec,
+  creativeArt?: Partial<CreativeArtSpriteDna>
 ): SpriteDrawingBrief {
   const prompt = (promptText || '').trim() || 'kawaii stylized guardian hero, oval face, bright expressive eyes, standing pose, pixel art 128';
   const lower = prompt.toLowerCase();
@@ -120,8 +122,15 @@ export function parsePromptToDrawingBrief(
   }
 
   // Style & Head-to-Body Ratio
-  let style: SpriteStyleKind = 'pixel_art';
-  let headUnitsRatio = ageYears <= 11 ? 5.2 : 6.8;
+  let style: SpriteStyleKind = creativeArt?.styleVariant ?? 'pixel_art';
+  let headUnitsRatio =
+    style === 'chibi'
+      ? 3.5
+      : style === 'semi_realistic'
+        ? (ageYears <= 12 ? 5.8 : 7.6)
+        : style === 'anime_cel'
+          ? (ageYears <= 12 ? 5.5 : 6.5)
+          : (ageYears <= 11 ? 5.2 : 6.8);
   if (lower.includes('chibi') || lower.includes('mini')) {
     style = 'chibi';
     headUnitsRatio = 3.5;
@@ -131,8 +140,11 @@ export function parsePromptToDrawingBrief(
   } else if (lower.includes('realis')) {
     style = 'semi_realistic';
     headUnitsRatio = ageYears <= 12 ? 5.8 : 7.6;
-  } else if (!lower.includes('pixel')) {
-    compromises.push('Gaya visual diisi otomatis ke Pixel Art 128px beresolusi tinggi dengan cel shading 4-tone.');
+  } else if (lower.includes('pixel')) {
+    style = 'pixel_art';
+    headUnitsRatio = ageYears <= 11 ? 5.2 : 6.8;
+  } else {
+    compromises.push(`Gaya visual divariasikan kreatif ke ${style.replace('_', ' ')} beresolusi tinggi dengan cel shading multi-tone.`);
   }
 
   // Target canvas size (64 | 128 | 256)
@@ -142,17 +154,18 @@ export function parsePromptToDrawingBrief(
   else if (/\b128\b/.test(lower)) canvasSize = 128;
 
   // Face shape
-  let faceShape: SpriteFaceShape = 'oval';
+  let faceShape: SpriteFaceShape = creativeArt?.faceShape ?? 'oval';
   if (/(bulat|round)/.test(lower)) faceShape = 'round';
   else if (/(kotak|square|rahang tegas|tampan)/.test(lower)) faceShape = 'square';
   else if (/(hati|heart|v-line)/.test(lower)) faceShape = 'heart';
   else if (/(diamond|berlian)/.test(lower)) faceShape = 'diamond';
-  else if (!/(oval|lonjong)/.test(lower)) {
-    compromises.push('Bentuk wajah diisi default Oval klasik (proporsi Loomis 5-eye width).');
+  else if (/(oval|lonjong)/.test(lower)) faceShape = 'oval';
+  else {
+    compromises.push(`Bentuk wajah divariasikan ke ${faceShape} (proporsi Loomis 5-eye width).`);
   }
 
   // Expression / Emotion mapping
-  let expression: SpriteExpression = 'friendly_smile';
+  let expression: SpriteExpression = creativeArt?.expression ?? 'neutral';
   if (/(senyum ramah|ramah|friendly|smile|senang|happy|ceria|cantik)/.test(lower)) {
     expression = 'friendly_smile';
   } else if (/(sedih|sad|murung|cry)/.test(lower)) {
@@ -166,8 +179,7 @@ export function parsePromptToDrawingBrief(
   } else if (/(jijik|disgust)/.test(lower)) {
     expression = 'disgusted';
   } else {
-    expression = 'neutral';
-    compromises.push('Ekspresi netral hangat diterapkan dengan catchlight mata ganda.');
+    compromises.push(`Ekspresi karakter diarahkan ke ${expression.replace('_', ' ')} dengan catchlight mata ganda.`);
   }
 
   // Pose
@@ -180,8 +192,8 @@ export function parsePromptToDrawingBrief(
   }
 
   // Eyes
-  let eyeColorName = 'Coklat Hangat';
-  let eyeColorHex = '#6B3E26';
+  let eyeColorName = creativeArt?.eyeColorHex ? 'Iris Variatif' : 'Coklat Hangat';
+  let eyeColorHex = creativeArt?.eyeColorHex ?? '#6B3E26';
   if (/(biru|blue|cyan|azure)/.test(lower)) {
     eyeColorName = 'Biru Safir';
     eyeColorHex = '#2563EB';
@@ -197,15 +209,18 @@ export function parsePromptToDrawingBrief(
   } else if (/(ungu|violet|purple)/.test(lower)) {
     eyeColorName = 'Violet';
     eyeColorHex = '#7C3AED';
-  } else if (!/(coklat|brown)/.test(lower)) {
-    compromises.push('Warna iris mata diisi default coklat hangat dengan pupil & catchlight.');
+  } else if (/(coklat|brown)/.test(lower)) {
+    eyeColorName = 'Coklat Hangat';
+    eyeColorHex = '#6B3E26';
+  } else {
+    compromises.push(`Warna iris mata dikreasi ke ${eyeColorHex} dengan pupil & catchlight.`);
   }
   const eyeSizeFactor = /(mata.*besar|big eyes|cantik|kawaii|anime)/.test(lower) ? 1.24 : 1.05;
   const hasEyelashes = /(bulu mata|eyelash|cantik|gadis)/.test(lower) || gender === 'female';
 
   // Hair
-  let hairColorName = 'Hitam Kebiruan';
-  let hairColorHex = '#1F2433';
+  let hairColorName = creativeArt?.hairColorHex ? 'Rambut Variatif' : 'Hitam Kebiruan';
+  let hairColorHex = creativeArt?.hairColorHex ?? '#1F2433';
   if (/(pirang|blonde|emas)/.test(lower)) {
     hairColorName = 'Pirang Emas';
     hairColorHex = '#EAB308';
@@ -221,26 +236,31 @@ export function parsePromptToDrawingBrief(
   } else if (/(biru rambut|rambut biru)/.test(lower)) {
     hairColorName = 'Biru Indigo';
     hairColorHex = '#1D4ED8';
+  } else if (/(rambut hitam|hitam)/.test(lower)) {
+    hairColorName = 'Hitam Kebiruan';
+    hairColorHex = '#1F2433';
   }
 
-  let hairStyle: SpriteDrawingBrief['hairStyle'] = 'long_flowing';
-  if (/(ponytail|ekor kuda|berponytail|kuncir)/.test(lower)) hairStyle = 'ponytail';
-  else if (/(twin|kuncir dua)/.test(lower)) hairStyle = 'twin_tails';
+  let hairStyle: SpriteDrawingBrief['hairStyle'] = creativeArt?.hairStyle ?? 'long_flowing';
+  if (/(ponytail|ekor kuda|berponytail|kuncir dua)/.test(lower)) {
+    hairStyle = /(twin|kuncir dua)/.test(lower) ? 'twin_tails' : 'ponytail';
+  } else if (/(twin)/.test(lower)) hairStyle = 'twin_tails';
   else if (/(pendek|bob|short)/.test(lower)) hairStyle = 'bob';
   else if (/(spiky|jabrik|acak)/.test(lower)) hairStyle = 'spiky';
-  else if (!/(panjang|long)/.test(lower)) {
-    compromises.push('Gaya rambut default mengalir berhelai dengan flyaway 3–5 helai.');
+  else if (/(panjang|long)/.test(lower)) hairStyle = 'long_flowing';
+  else {
+    compromises.push(`Gaya rambut divariasikan ke ${hairStyle.replace('_', ' ')} dengan flyaway 3–5 helai.`);
   }
 
   // Skin tone
-  let skinToneHex = '#F2C6A5';
+  let skinToneHex = creativeArt?.skinToneHex ?? '#F2C6A5';
   if (/(sawo matang|tan|nusantara|olive)/.test(lower)) skinToneHex = '#D79E78';
   else if (/(gelap|dark|ebony)/.test(lower)) skinToneHex = '#8D583B';
   else if (/(pucat|fair|porcelain)/.test(lower)) skinToneHex = '#F8D9C6';
 
   // Outfit & Cloth Folds
-  let outfitColorHex = styleBible?.palette[2]?.hex || '#DC2626';
-  let outfitDescription = 'Tunik Bertumpuk dengan Lipatan Kain';
+  let outfitColorHex = creativeArt?.outfitColorHex || styleBible?.palette[2]?.hex || '#C82834';
+  let outfitDescription = `Tunik ${creativeArt?.paletteMoodName ?? 'Stylized'} dengan Lipatan Kain`;
   if (/(baju merah|dress merah|merah|crimson|red)/.test(lower)) {
     outfitColorHex = '#C82834';
     outfitDescription = 'Tunik / Gaun Merah dengan Lipatan Kain Dinamis';
@@ -248,14 +268,13 @@ export function parsePromptToDrawingBrief(
     outfitColorHex = '#2563EB';
     outfitDescription = 'Jubah Biru Berlipat & Sabuk Kulit';
   } else if (/(hijau|emerald|forest|nusantara)/.test(lower)) {
-    outfitColorHex = '#15803D';
-    outfitDescription = 'Tunik Zamrud Nusantara dengan Selendang';
+    outfitColorHex = creativeArt?.outfitColorHex ?? '#15803D';
+    outfitDescription = 'Tunik Nusantara dengan Selendang Berlipat';
   } else if (/(armor|zirah|knight|cyber)/.test(lower)) {
-    outfitColorHex = '#475569';
-    outfitDescription = 'Zirah Stylized dengan Trim Perunggu';
+    outfitColorHex = creativeArt?.outfitColorHex ?? '#475569';
+    outfitDescription = 'Zirah Stylized dengan Trim Metalik';
   } else {
-    outfitColorHex = '#C82834';
-    compromises.push('Warna & siluet pakaian diisi otomatis berdasar palet kontras & lipatan kain.');
+    compromises.push(`Warna & siluet pakaian dikreasi ke ${outfitColorHex} (${creativeArt?.paletteMoodName ?? 'kontras dinamis'}).`);
   }
   const hasClothFolds = /(lipatan|fold|kain|jubah|dress|baju)/.test(lower) || true;
 
@@ -263,6 +282,9 @@ export function parsePromptToDrawingBrief(
   if (hairStyle === 'ponytail') accessories.push('Ikat rambut pita emas');
   if (/(pedang|sword|blade)/.test(lower)) accessories.push('Pedang energi');
   if (/(kacamata|glasses)/.test(lower)) accessories.push('Kacamata rim tipis');
+  if (creativeArt?.paletteMoodName && accessories.length === 0) {
+    accessories.push(`Ornamen ${creativeArt.paletteMoodName}`);
+  }
   if (accessories.length === 0) accessories.push('Sabuk pinggang & kerah lipat');
 
   const palette = buildHueShiftedPalette(skinToneHex, hairColorHex, eyeColorHex, outfitColorHex);
@@ -1265,14 +1287,15 @@ export function generateSpriteAtlas512(
     lodSize?: 64 | 128 | 256;
     enableDither?: boolean;
     styleBible?: StyleBibleSpec;
+    creativeArt?: Partial<CreativeArtSpriteDna>;
   }
 ): GeneratedSpriteAtlasResult {
   const brief =
     typeof promptOrBrief === 'string'
-      ? parsePromptToDrawingBrief(promptOrBrief, options?.styleBible)
+      ? parsePromptToDrawingBrief(promptOrBrief, options?.styleBible, options?.creativeArt)
       : promptOrBrief;
   const frameSize = options?.lodSize ?? brief.canvasSize;
-  const enableDither = options?.enableDither ?? true;
+  const enableDither = options?.enableDither ?? options?.creativeArt?.ditherEnabled ?? true;
 
   // Pack 9 animation frames: Idle (2f), Walk (4f), Attack (3f) inside 512x512 atlas
   const framePlan: Array<{ anim: SpritePoseKind; frameIndex: number; totalFrames: number; durationMs: number }> = [

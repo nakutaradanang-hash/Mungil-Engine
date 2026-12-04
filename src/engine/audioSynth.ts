@@ -1,4 +1,5 @@
-import type { AudioScaleId } from './types';
+import { AudioChannelPool } from './qolbuCore';
+import type { AudioScaleId, CreativeLeadWaveform } from './types';
 
 const SCALE_NOTES: Record<AudioScaleId, { explore: number[]; combat: number[] }> = {
   pentatonic: {
@@ -32,6 +33,108 @@ export type QolbuSfxKind =
   | 'dialog'
   | 'click';
 
+export interface TrackerStepMetrics {
+  clampedBpm: number;
+  stepMs: number;
+  stepSec: number;
+  melodyEnvelopeSec: number;
+  melodyStopSec: number;
+  bassEnvelopeSec: number;
+  bassStopSec: number;
+}
+
+/**
+ * Computes BPM-clamped envelope durations (RUN58 pattern) so fast tempos (e.g. 180 BPM)
+ * finish oscillator release cleanly inside the step budget without overlapping voice saturation.
+ */
+export function computeTrackerStepMetrics(tempoBpm: number): TrackerStepMetrics {
+  const clampedBpm = Number.isFinite(tempoBpm) ? Math.min(180, Math.max(68, tempoBpm)) : 112;
+  const stepMs = (60 / clampedBpm) * 500;
+  const stepSec = stepMs / 1000;
+  const melodyEnvelopeSec = Math.max(0.045, Math.min(0.24, stepSec * 0.85));
+  const melodyStopSec = Number(Math.min(stepSec * 0.94, melodyEnvelopeSec + 0.015).toFixed(4));
+  const bassEnvelopeSec = Math.max(0.055, Math.min(0.32, stepSec * 0.92));
+  const bassStopSec = Number(Math.min(stepSec * 0.98, bassEnvelopeSec + 0.015).toFixed(4));
+  return {
+    clampedBpm,
+    stepMs,
+    stepSec,
+    melodyEnvelopeSec,
+    melodyStopSec,
+    bassEnvelopeSec,
+    bassStopSec,
+  };
+}
+
+/**
+ * Godfried Toussaint Bjorklund Euclidean rhythm generator:
+ * Evenly distributes `pulses` across `steps` steps and optionally rotates the mask.
+ */
+export function computeEuclideanRhythm(
+  pulses: number,
+  steps = 16,
+  rotation = 0
+): number[] {
+  const safeSteps = Math.max(4, Math.min(32, Math.round(steps)));
+  const safePulses = Math.max(1, Math.min(safeSteps, Math.round(pulses)));
+  const pattern: number[] = [];
+  let bucket = 0;
+  for (let i = 0; i < safeSteps; i++) {
+    bucket += safePulses;
+    if (bucket >= safeSteps) {
+      bucket -= safeSteps;
+      pattern.push(1);
+    } else {
+      pattern.push(0);
+    }
+  }
+  const rot = ((Math.round(rotation) % safeSteps) + safeSteps) % safeSteps;
+  if (rot === 0) return pattern;
+  return pattern.map((_, idx) => pattern[(idx + rot) % safeSteps]);
+}
+
+/**
+ * First-order Markov Chain scale degree melody generator favoring stepwise motion,
+ * consonant 3rd/5th leaps, and tonic resolution on phrase boundaries.
+ */
+export function generateMarkovMelodySequence(
+  scaleLength: number,
+  seed: number,
+  length = 16
+): number[] {
+  const len = Math.max(4, Math.min(32, Math.round(length)));
+  const n = Math.max(4, Math.round(scaleLength));
+  let s = (seed >>> 0) || 0x9e3779b9;
+  const rand = () => {
+    s = (s + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+
+  const seq: number[] = [0];
+  let current = 0;
+  for (let i = 1; i < len; i++) {
+    if (i === len - 1) {
+      current = rand() > 0.45 ? 0 : Math.min(n - 1, 2);
+      seq.push(current);
+      continue;
+    }
+    const r = rand();
+    let delta = 0;
+    if (r < 0.28) delta = 1;
+    else if (r < 0.54) delta = -1;
+    else if (r < 0.72) delta = 2;
+    else if (r < 0.86) delta = -2;
+    else if (r < 0.94) delta = 3;
+    else delta = 0;
+
+    current = ((current + delta) % n + n) % n;
+    seq.push(current);
+  }
+  return seq;
+}
+
 class QolbuAudioSynth {
   private ctx: AudioContext | null = null;
   private compressor: DynamicsCompressorNode | null = null;
@@ -42,13 +145,26 @@ class QolbuAudioSynth {
   private sfxVolume = 0.9;
   private bgmPlaying = false;
   private bgmTimer: number | null = null;
+  private nextBeatAtMs = 0;
   private stepIdx = 0;
   private intensity: 'explore' | 'combat' = 'explore';
   private scaleId: AudioScaleId = 'pentatonic';
   private tempoBpm = 112;
+  private euclideanPattern: number[] = [1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0];
+  private melodyMotif: number[] = [0, 1, 2, 4, 3, 2, 1, 0];
+  private leadWaveform: CreativeLeadWaveform = 'triangle';
+  private bassWaveform: 'sine' | 'triangle' = 'sine';
+  private harmonicIntervalRatio = 1.5;
+  private sfxPitchShift = 1.0;
   private activeVoices = 0;
   private readonly MAX_VOICES = 16;
+  private readonly voicePool = new AudioChannelPool(16);
+  private readonly releaseTimers = new Set<number>();
   private visibilityHooked = false;
+
+  private nowMonotonicMs(): number {
+    return typeof performance !== 'undefined' ? performance.now() : Date.now();
+  }
 
   private ensureVisibilityListener() {
     if (this.visibilityHooked || typeof document === 'undefined') return;
@@ -91,11 +207,75 @@ class QolbuAudioSynth {
     return this.ctx;
   }
 
-  configureAudio(opts: { tempoBpm?: number; scale?: AudioScaleId }) {
+  /**
+   * Binds an idempotent voice cleanup + fallback release timeout (RUN57 pattern) so active
+   * voice counters and AudioChannelPool slots never leak when mobile browsers suspend audio.
+   */
+  private attachVoiceRelease(osc: OscillatorNode, gain: GainNode, soundTag: number, stopOffsetSec: number): boolean {
+    const slot = this.voicePool.acquire(soundTag);
+    if (slot < 0) return false;
+    this.activeVoices += 1;
+    let released = false;
+    let fallbackTimer: number | null = null;
+
+    const release = () => {
+      if (released) return;
+      released = true;
+      if (fallbackTimer !== null && typeof window !== 'undefined') {
+        window.clearTimeout(fallbackTimer);
+        this.releaseTimers.delete(fallbackTimer);
+        fallbackTimer = null;
+      }
+      this.voicePool.release(slot);
+      this.activeVoices = Math.max(0, this.activeVoices - 1);
+      try {
+        osc.disconnect();
+      } catch {
+        // already disconnected
+      }
+      try {
+        gain.disconnect();
+      } catch {
+        // already disconnected
+      }
+    };
+
+    osc.onended = release;
+    if (typeof window !== 'undefined') {
+      fallbackTimer = window.setTimeout(release, Math.round((stopOffsetSec + 0.14) * 1000));
+      this.releaseTimers.add(fallbackTimer);
+    }
+    return true;
+  }
+
+  configureAudio(opts: {
+    tempoBpm?: number;
+    scale?: AudioScaleId;
+    euclideanPattern?: number[];
+    melodyMotif?: number[];
+    leadWaveform?: CreativeLeadWaveform;
+    bassWaveform?: 'sine' | 'triangle';
+    harmonicIntervalRatio?: number;
+    sfxPitchShift?: number;
+  }) {
     const nextBpm = Number.isFinite(opts.tempoBpm)
       ? Math.min(180, Math.max(68, Number(opts.tempoBpm)))
       : this.tempoBpm;
     const nextScale = opts.scale ?? this.scaleId;
+    if (Array.isArray(opts.euclideanPattern) && opts.euclideanPattern.length > 0) {
+      this.euclideanPattern = opts.euclideanPattern.slice(0, 32);
+    }
+    if (Array.isArray(opts.melodyMotif) && opts.melodyMotif.length > 0) {
+      this.melodyMotif = opts.melodyMotif.slice(0, 32);
+    }
+    if (opts.leadWaveform) this.leadWaveform = opts.leadWaveform;
+    if (opts.bassWaveform) this.bassWaveform = opts.bassWaveform;
+    if (typeof opts.harmonicIntervalRatio === 'number' && Number.isFinite(opts.harmonicIntervalRatio)) {
+      this.harmonicIntervalRatio = Math.min(2.0, Math.max(1.12, opts.harmonicIntervalRatio));
+    }
+    if (typeof opts.sfxPitchShift === 'number' && Number.isFinite(opts.sfxPitchShift)) {
+      this.sfxPitchShift = Math.min(1.35, Math.max(0.75, opts.sfxPitchShift));
+    }
     const changed = nextBpm !== this.tempoBpm || nextScale !== this.scaleId;
     this.tempoBpm = nextBpm;
     this.scaleId = nextScale;
@@ -144,14 +324,12 @@ class QolbuAudioSynth {
   playSfx(kind: QolbuSfxKind) {
     if (this.muted || this.sfxVolume <= 0.01 || this.activeVoices >= this.MAX_VOICES) return;
     const ctx = this.ensureContext();
-    if (!ctx || !this.sfxBus) return;
+    if (!ctx || !this.sfxBus || ctx.state === 'suspended') return;
 
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
-    const jitter = 0.94 + Math.random() * 0.12;
-
-    this.activeVoices += 1;
+    const jitter = (0.94 + Math.random() * 0.12) * this.sfxPitchShift;
     let stopOffset = 0.06;
 
     if (kind === 'pickup') {
@@ -236,15 +414,100 @@ class QolbuAudioSynth {
       stopOffset = 0.06;
     }
 
+    if (!this.attachVoiceRelease(osc, gain, 1, stopOffset)) {
+      return;
+    }
     osc.connect(gain);
     gain.connect(this.sfxBus);
-    osc.onended = () => {
-      this.activeVoices = Math.max(0, this.activeVoices - 1);
-      osc.disconnect();
-      gain.disconnect();
-    };
     osc.start(now);
     osc.stop(now + stopOffset);
+  }
+
+  private scheduleNextStep() {
+    if (!this.bgmPlaying || typeof window === 'undefined') return;
+    const metrics = computeTrackerStepMetrics(this.tempoBpm);
+    const delayMs = Math.max(8, Math.min(metrics.stepMs, this.nextBeatAtMs - this.nowMonotonicMs()));
+    this.bgmTimer = window.setTimeout(() => {
+      if (!this.bgmPlaying) return;
+      const nowMs = this.nowMonotonicMs();
+      this.emitMusicStep();
+      if (nowMs - this.nextBeatAtMs > metrics.stepMs * 2) {
+        this.nextBeatAtMs = nowMs + metrics.stepMs;
+      } else {
+        this.nextBeatAtMs += metrics.stepMs;
+      }
+      this.scheduleNextStep();
+    }, delayMs);
+  }
+
+  private emitMusicStep() {
+    if (
+      this.muted ||
+      this.bgmVolume <= 0.01 ||
+      !this.bgmPlaying ||
+      !this.ctx ||
+      !this.bgmBus ||
+      this.ctx.state !== 'running' ||
+      this.activeVoices >= this.MAX_VOICES
+    ) {
+      return;
+    }
+
+    const metrics = computeTrackerStepMetrics(this.tempoBpm);
+    const bank = SCALE_NOTES[this.scaleId] ?? SCALE_NOTES.pentatonic;
+    const scale = this.intensity === 'combat' ? bank.combat : bank.explore;
+    const curStep = this.stepIdx;
+    this.stepIdx += 1;
+
+    const pulseActive =
+      this.euclideanPattern.length === 0 ||
+      this.euclideanPattern[curStep % this.euclideanPattern.length] === 1;
+    const motifIdx =
+      this.melodyMotif.length > 0
+        ? this.melodyMotif[curStep % this.melodyMotif.length]
+        : curStep;
+    const freq = scale[Math.abs(motifIdx) % scale.length];
+    const isDownbeat = curStep % 4 === 0;
+    const now = this.ctx.currentTime;
+
+    if (pulseActive) {
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type =
+        this.intensity === 'combat'
+          ? this.leadWaveform === 'sine'
+            ? 'triangle'
+            : this.leadWaveform
+          : this.leadWaveform === 'square'
+            ? 'triangle'
+            : this.leadWaveform;
+      osc.frequency.setValueAtTime(freq, now);
+      gain.gain.setValueAtTime(this.intensity === 'combat' ? 0.046 : 0.032, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + metrics.melodyEnvelopeSec);
+
+      if (this.attachVoiceRelease(osc, gain, 2, metrics.melodyStopSec)) {
+        osc.connect(gain);
+        gain.connect(this.bgmBus);
+        osc.start(now);
+        osc.stop(now + metrics.melodyStopSec);
+      }
+    }
+
+    if (isDownbeat && this.activeVoices < this.MAX_VOICES - 2) {
+      const bass = this.ctx.createOscillator();
+      const bassGain = this.ctx.createGain();
+      bass.type = this.bassWaveform;
+      bass.frequency.setValueAtTime((freq * 0.5) * (this.harmonicIntervalRatio >= 1.5 ? 1 : 0.99), now);
+      bassGain.gain.setValueAtTime(this.intensity === 'combat' ? 0.062 : 0.04, now);
+      bassGain.gain.exponentialRampToValueAtTime(0.001, now + metrics.bassEnvelopeSec);
+
+      if (this.attachVoiceRelease(bass, bassGain, 3, metrics.bassStopSec)) {
+        bass.connect(bassGain);
+        bassGain.connect(this.bgmBus);
+        bass.start(now);
+        bass.stop(now + metrics.bassStopSec);
+      }
+    }
   }
 
   startMusic() {
@@ -253,76 +516,27 @@ class QolbuAudioSynth {
     const ctx = this.ensureContext();
     if (!ctx || !this.bgmBus) return;
     this.bgmPlaying = true;
-
-    const intervalMs = Math.round((60 / this.tempoBpm) * 500);
-
-    this.bgmTimer = window.setInterval(() => {
-      if (
-        this.muted ||
-        this.bgmVolume <= 0.01 ||
-        !this.bgmPlaying ||
-        !this.ctx ||
-        !this.bgmBus ||
-        this.activeVoices >= this.MAX_VOICES
-      ) {
-        return;
-      }
-      const bank = SCALE_NOTES[this.scaleId] ?? SCALE_NOTES.pentatonic;
-      const scale = this.intensity === 'combat' ? bank.combat : bank.explore;
-      const freq = scale[this.stepIdx % scale.length];
-      const isDownbeat = this.stepIdx % 4 === 0;
-      this.stepIdx += 1;
-
-      const now = this.ctx.currentTime;
-      const osc = this.ctx.createOscillator();
-      const gain = this.ctx.createGain();
-      osc.type = this.intensity === 'combat' ? 'sawtooth' : 'triangle';
-      osc.frequency.setValueAtTime(freq, now);
-      gain.gain.setValueAtTime(this.intensity === 'combat' ? 0.048 : 0.032, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
-      osc.connect(gain);
-      gain.connect(this.bgmBus);
-      this.activeVoices += 1;
-      osc.onended = () => {
-        this.activeVoices = Math.max(0, this.activeVoices - 1);
-        osc.disconnect();
-        gain.disconnect();
-      };
-      osc.start(now);
-      osc.stop(now + 0.25);
-
-      // Subtle sub-octave bass root pulse on downbeats when headroom allows
-      if (isDownbeat && this.activeVoices < this.MAX_VOICES - 2) {
-        const bass = this.ctx.createOscillator();
-        const bassGain = this.ctx.createGain();
-        bass.type = 'sine';
-        bass.frequency.setValueAtTime(freq * 0.5, now);
-        bassGain.gain.setValueAtTime(this.intensity === 'combat' ? 0.065 : 0.04, now);
-        bassGain.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
-        bass.connect(bassGain);
-        bassGain.connect(this.bgmBus);
-        this.activeVoices += 1;
-        bass.onended = () => {
-          this.activeVoices = Math.max(0, this.activeVoices - 1);
-          bass.disconnect();
-          bassGain.disconnect();
-        };
-        bass.start(now);
-        bass.stop(now + 0.36);
-      }
-    }, intervalMs);
+    const metrics = computeTrackerStepMetrics(this.tempoBpm);
+    this.nextBeatAtMs = this.nowMonotonicMs() + metrics.stepMs;
+    this.scheduleNextStep();
   }
 
   stopMusic() {
     this.bgmPlaying = false;
     if (this.bgmTimer !== null && typeof window !== 'undefined') {
-      window.clearInterval(this.bgmTimer);
+      window.clearTimeout(this.bgmTimer);
       this.bgmTimer = null;
     }
   }
 
   dispose() {
     this.stopMusic();
+    if (typeof window !== 'undefined') {
+      for (const timer of this.releaseTimers) {
+        window.clearTimeout(timer);
+      }
+    }
+    this.releaseTimers.clear();
     if (this.compressor) {
       this.compressor.disconnect();
       this.compressor = null;
@@ -338,3 +552,4 @@ class QolbuAudioSynth {
 }
 
 export const qolbuAudio = new QolbuAudioSynth();
+

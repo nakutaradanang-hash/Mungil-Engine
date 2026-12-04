@@ -249,3 +249,186 @@ export function computeArenaTopologyCoords(
     ]),
   };
 }
+
+/**
+ * Zero-GC Typed-Array Uniform Spatial Grid Broadphase (adopted & generalized from MungilEngine portable runtime).
+ * Supports signed world coordinates via (originX, originZ) offset and deduplicates queries using seenStamp.
+ */
+export interface UniformSpatialGridConfig {
+  width: number;
+  depth: number;
+  cellSize: number;
+  maxEntities: number;
+  originX?: number;
+  originZ?: number;
+  maxNodeLinks?: number;
+}
+
+export class UniformSpatialGrid {
+  readonly cols: number;
+  readonly rows: number;
+  readonly cellSize: number;
+  readonly originX: number;
+  readonly originZ: number;
+  readonly maxEntities: number;
+  readonly maxNodeLinks: number;
+  private readonly cellHeads: Int32Array;
+  private readonly nodeEntity: Int32Array;
+  private readonly nodeNext: Int32Array;
+  private readonly seenStamp: Int32Array;
+  private nodeCount = 0;
+  private queryStamp = 1;
+
+  constructor(config: UniformSpatialGridConfig) {
+    if (!Number.isFinite(config.cellSize) || config.cellSize < 1) {
+      throw new RangeError('UniformSpatialGrid cellSize must be >= 1');
+    }
+    if (!Number.isInteger(config.maxEntities) || config.maxEntities <= 0 || config.maxEntities > 8192) {
+      throw new RangeError('UniformSpatialGrid maxEntities must be between 1 and 8192');
+    }
+    this.cellSize = config.cellSize;
+    this.originX = Number.isFinite(config.originX) ? Number(config.originX) : -config.width * 0.5;
+    this.originZ = Number.isFinite(config.originZ) ? Number(config.originZ) : -config.depth * 0.5;
+    this.cols = Math.max(1, Math.min(256, Math.ceil(Math.max(1, config.width) / this.cellSize)));
+    this.rows = Math.max(1, Math.min(256, Math.ceil(Math.max(1, config.depth) / this.cellSize)));
+    this.maxEntities = config.maxEntities;
+    this.maxNodeLinks = Math.max(this.maxEntities, config.maxNodeLinks ?? this.maxEntities * 4);
+
+    this.cellHeads = new Int32Array(this.cols * this.rows);
+    this.nodeEntity = new Int32Array(this.maxNodeLinks);
+    this.nodeNext = new Int32Array(this.maxNodeLinks);
+    this.seenStamp = new Int32Array(this.maxEntities);
+    this.clear();
+  }
+
+  clear(): void {
+    this.cellHeads.fill(-1);
+    this.nodeCount = 0;
+  }
+
+  insertAabb(entityId: number, minX: number, minZ: number, maxX: number, maxZ: number): boolean {
+    if (!Number.isInteger(entityId) || entityId < 0 || entityId >= this.maxEntities) return false;
+    if (!Number.isFinite(minX) || !Number.isFinite(minZ) || !Number.isFinite(maxX) || !Number.isFinite(maxZ)) {
+      return false;
+    }
+
+    const loX = Math.min(minX, maxX) - this.originX;
+    const hiX = Math.max(minX, maxX) - this.originX;
+    const loZ = Math.min(minZ, maxZ) - this.originZ;
+    const hiZ = Math.max(minZ, maxZ) - this.originZ;
+
+    const c0 = Math.max(0, Math.min(this.cols - 1, Math.floor(loX / this.cellSize)));
+    const c1 = Math.max(0, Math.min(this.cols - 1, Math.floor(hiX / this.cellSize)));
+    const r0 = Math.max(0, Math.min(this.rows - 1, Math.floor(loZ / this.cellSize)));
+    const r1 = Math.max(0, Math.min(this.rows - 1, Math.floor(hiZ / this.cellSize)));
+
+    let inserted = false;
+    for (let r = r0; r <= r1; r++) {
+      const rowOffset = r * this.cols;
+      for (let c = c0; c <= c1; c++) {
+        if (this.nodeCount >= this.maxNodeLinks) {
+          return inserted;
+        }
+        const cellIdx = rowOffset + c;
+        const linkIdx = this.nodeCount++;
+        this.nodeEntity[linkIdx] = entityId;
+        this.nodeNext[linkIdx] = this.cellHeads[cellIdx];
+        this.cellHeads[cellIdx] = linkIdx;
+        inserted = true;
+      }
+    }
+    return inserted;
+  }
+
+  /**
+   * Populates caller-provided `out` array (cleared via `out.length = 0`) with unique entity IDs
+   * overlapping the queried world AABB. Zero heap allocations per call.
+   */
+  queryAabb(minX: number, minZ: number, maxX: number, maxZ: number, out: number[]): number {
+    out.length = 0;
+    if (!Number.isFinite(minX) || !Number.isFinite(minZ) || !Number.isFinite(maxX) || !Number.isFinite(maxZ)) {
+      return 0;
+    }
+
+    const loX = Math.min(minX, maxX) - this.originX;
+    const hiX = Math.max(minX, maxX) - this.originX;
+    const loZ = Math.min(minZ, maxZ) - this.originZ;
+    const hiZ = Math.max(minZ, maxZ) - this.originZ;
+
+    const c0 = Math.max(0, Math.min(this.cols - 1, Math.floor(loX / this.cellSize)));
+    const c1 = Math.max(0, Math.min(this.cols - 1, Math.floor(hiX / this.cellSize)));
+    const r0 = Math.max(0, Math.min(this.rows - 1, Math.floor(loZ / this.cellSize)));
+    const r1 = Math.max(0, Math.min(this.rows - 1, Math.floor(hiZ / this.cellSize)));
+
+    this.queryStamp += 1;
+    if (this.queryStamp >= 0x7fffffff) {
+      this.seenStamp.fill(0);
+      this.queryStamp = 1;
+    }
+    const stamp = this.queryStamp;
+
+    for (let r = r0; r <= r1; r++) {
+      const rowOffset = r * this.cols;
+      for (let c = c0; c <= c1; c++) {
+        let link = this.cellHeads[rowOffset + c];
+        while (link !== -1) {
+          const id = this.nodeEntity[link];
+          if (this.seenStamp[id] !== stamp) {
+            this.seenStamp[id] = stamp;
+            out.push(id);
+          }
+          link = this.nodeNext[link];
+        }
+      }
+    }
+    return out.length;
+  }
+
+  getStats(): { cols: number; rows: number; usedLinks: number; maxNodeLinks: number } {
+    return {
+      cols: this.cols,
+      rows: this.rows,
+      usedLinks: this.nodeCount,
+      maxNodeLinks: this.maxNodeLinks,
+    };
+  }
+}
+
+/**
+ * Zero-allocation Canvas / screen-space viewport culling helpers (RUN37 pattern).
+ */
+export function isRectInViewport(
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  viewportW: number,
+  viewportH: number,
+  margin = 24
+): boolean {
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(w) || !Number.isFinite(h)) {
+    return false;
+  }
+  return (
+    x + w >= -margin &&
+    x <= viewportW + margin &&
+    y + h >= -margin &&
+    y <= viewportH + margin
+  );
+}
+
+export function isCircleInViewport(
+  cx: number,
+  cy: number,
+  radius: number,
+  viewportW: number,
+  viewportH: number,
+  margin = 24
+): boolean {
+  if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(radius)) {
+    return false;
+  }
+  const r = Math.max(0, radius) + margin;
+  return cx + r >= 0 && cx - r <= viewportW && cy + r >= 0 && cy - r <= viewportH;
+}
+

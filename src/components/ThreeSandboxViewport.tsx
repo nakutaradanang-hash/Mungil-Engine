@@ -7,6 +7,7 @@ import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPa
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import {
+  Box,
   Camera,
   Cpu,
   Download,
@@ -18,6 +19,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
+  Terminal,
   Upload,
   Volume2,
   VolumeX,
@@ -31,6 +33,7 @@ import {
 } from '../engine/canvas2dFallback';
 import {
   AttackTokenPool,
+  UniformSpatialGrid,
   advanceTrauma,
   computeArenaTopologyCoords,
   resolveCircleAabbCollision,
@@ -60,10 +63,21 @@ import {
   NINE_COMMANDMENTS,
   QOLBU_12_LAYERS,
   QOLBU_CONSTANTS,
-  fastClampDt,
+  ResourceScope,
   isValidMove,
+  type CompatibilityTierId,
 } from '../engine/qolbuCore';
 import { sanitizeRuntimeConfigPatch } from '../engine/studioPipeline';
+import {
+  FRAME_KERNEL_QASM_SOURCE,
+  LiveQvmFrameKernel,
+  buildSceneHierarchyList,
+  computeCameraWallPullInFraction,
+  probeBrowserHardwareProfile,
+  snapWorldCoordinate,
+  type BrowserHardwareProbeResult,
+  type LiveQvmTelemetry,
+} from '../engine/threeEngineKernel';
 import {
   VT_ALLOCATOR_CONSTANTS,
   ZeroGcVirtualTextureAllocator,
@@ -80,7 +94,6 @@ import type {
   PhotorealisticRenderSettings,
   ProjectionMode,
   QualityPresetId,
-  ReferenceGameBenchmarkId,
   StudioBrief,
 } from '../engine/types';
 import { ProfilerOverlay } from './ProfilerOverlay';
@@ -235,6 +248,10 @@ function buildHeroGroup(
   root: THREE.Group;
   cape: THREE.Mesh;
   core: THREE.Mesh;
+  armorMat: THREE.MeshStandardMaterial;
+  trimMat: THREE.MeshStandardMaterial;
+  coreMat: THREE.MeshStandardMaterial;
+  capeMat: THREE.MeshStandardMaterial;
 } {
   const root = new THREE.Group();
   const armorMat = new THREE.MeshStandardMaterial({
@@ -272,24 +289,51 @@ function buildHeroGroup(
   shadow.position.y = 0.02;
   root.add(shadow);
 
-  // Unified Lower Pedestal + Torso Cuirass (1 draw call)
-  const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.46, 1.45, 10), armorMat);
-  torso.position.set(0, 0.78, 0);
+  // Grounded greaves/boots batched into 1 InstancedMesh (saves 1 DC)
+  const bootsMat = new THREE.MeshStandardMaterial({
+    color: 0x1e293b,
+    roughness: 0.72,
+    metalness: 0.25,
+  });
+  const bootGeo = new THREE.BoxGeometry(0.24, 0.34, 0.34);
+  const bootsMesh = new THREE.InstancedMesh(bootGeo, bootsMat, 2);
+  bootsMesh.castShadow = true;
+  const partDummy = new THREE.Object3D();
+  partDummy.position.set(-0.2, 0.17, 0.04);
+  partDummy.updateMatrix();
+  bootsMesh.setMatrixAt(0, partDummy.matrix);
+  partDummy.position.set(0.2, 0.17, 0.04);
+  partDummy.updateMatrix();
+  bootsMesh.setMatrixAt(1, partDummy.matrix);
+  bootsMesh.instanceMatrix.needsUpdate = true;
+  root.add(bootsMesh);
+
+  // Unified Lower Pedestal + Torso Cuirass (grounded above boots)
+  const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.44, 1.18, 12), armorMat);
+  torso.position.set(0, 0.9, 0);
   torso.castShadow = true;
   root.add(torso);
 
-  // Crowned Shoulder Trim Collar with Clearcoat PBR (1 draw call)
-  const trimCrest = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.24, 0.44), trimMat);
-  trimCrest.position.set(0, 1.42, 0);
-  trimCrest.castShadow = true;
-  root.add(trimCrest);
+  // Crowned Shoulder Trim Collar + Helm Crest Fin batched into 1 InstancedMesh (saves 1 DC)
+  const trimMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), trimMat, 2);
+  trimMesh.castShadow = true;
+  partDummy.position.set(0, 1.44, 0);
+  partDummy.scale.set(1.02, 0.24, 0.46);
+  partDummy.updateMatrix();
+  trimMesh.setMatrixAt(0, partDummy.matrix);
+  partDummy.position.set(0, 2.04, -0.02);
+  partDummy.scale.set(0.1, 0.22, 0.5);
+  partDummy.updateMatrix();
+  trimMesh.setMatrixAt(1, partDummy.matrix);
+  trimMesh.instanceMatrix.needsUpdate = true;
+  root.add(trimMesh);
 
-  // Chest Ember Core (1 draw call)
+  // Chest Ember Core
   const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.24, 0), coreMat);
-  core.position.set(0, 1.15, 0.34);
+  core.position.set(0, 1.16, 0.35);
   root.add(core);
 
-  // Visor & Helm with MetaHuman Wrap Subsurface Scattering Skin Shader (1 draw call)
+  // Visor & Helm with MetaHuman Wrap Subsurface Scattering Skin Shader
   const helmMat = new THREE.MeshStandardMaterial({
     color: 0x475569,
     roughness: 0.36,
@@ -304,11 +348,11 @@ function buildHeroGroup(
   };
   helmMat.customProgramCacheKey = () => 'qolbu-metahuman-sss-v1';
   const helm = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.42, 0.46), helmMat);
-  helm.position.set(0, 1.76, 0);
+  helm.position.set(0, 1.78, 0);
   helm.castShadow = true;
   root.add(helm);
 
-  // GPU Vertex-Animated Chaos Cloth Hero Cape (subdivided PlaneGeometry, 1 draw call)
+  // GPU Vertex-Animated Chaos Cloth Hero Cape (subdivided PlaneGeometry)
   const capeMat = new THREE.MeshStandardMaterial({
     color: 0xb91c1c,
     roughness: 0.84,
@@ -330,13 +374,14 @@ function buildHeroGroup(
   cape.rotation.x = 0.16;
   root.add(cape);
 
-  return { root, cape, core };
+  return { root, cape, core, armorMat, trimMat, coreMat, capeMat };
 }
 
-function buildEnemyGroup(
-  archetype: 'swarmer' | 'flanker' | 'turret',
-  shadowTex: THREE.CanvasTexture
-): THREE.Group {
+function buildEnemyGroup(archetype: 'swarmer' | 'flanker' | 'turret'): {
+  group: THREE.Group;
+  hullMat: THREE.MeshStandardMaterial;
+  glowMat: THREE.MeshStandardMaterial;
+} {
   const g = new THREE.Group();
   const hullColor = archetype === 'swarmer' ? 0x475569 : archetype === 'flanker' ? 0x334155 : 0x1e293b;
   const glowColor = archetype === 'swarmer' ? 0xef4444 : archetype === 'flanker' ? 0x38bdf8 : 0xf97316;
@@ -348,14 +393,6 @@ function buildEnemyGroup(
     emissiveIntensity: 1.6,
     roughness: 0.18,
   });
-
-  const shadow = new THREE.Mesh(
-    new THREE.PlaneGeometry(1.5, 1.5),
-    new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, depthWrite: false })
-  );
-  shadow.rotation.x = -Math.PI / 2;
-  shadow.position.y = 0.02;
-  g.add(shadow);
 
   if (archetype === 'turret') {
     const column = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.78, 1.65, 8), hullMat);
@@ -380,7 +417,7 @@ function buildEnemyGroup(
     g.add(wingBar);
   }
 
-  return g;
+  return { group: g, hullMat, glowMat };
 }
 
 export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
@@ -427,9 +464,16 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
   useEffect(() => {
     runtimeCfgRef.current = runtimeConfig;
     dirtyVisualsRef.current = true;
+    const dna = runtimeConfig.creativeDna;
     qolbuAudio.configureAudio({
       tempoBpm: runtimeConfig.audioTempoBpm,
       scale: runtimeConfig.audioScale,
+      euclideanPattern: dna?.music.euclideanPattern,
+      melodyMotif: dna?.music.melodyMotif,
+      leadWaveform: dna?.music.leadWaveform,
+      bassWaveform: dna?.music.bassWaveform,
+      harmonicIntervalRatio: dna?.music.harmonicIntervalRatio,
+      sfxPitchShift: dna?.audiovisual.sfxPitchShift,
     });
     if (runtimeConfig.cameraPreset) {
       setCameraPreset(runtimeConfig.cameraPreset);
@@ -445,15 +489,32 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
     runtimeConfig.cameraPreset ?? 'third_person'
   );
   const [localProjection, setLocalProjection] = useState<ProjectionMode>(projectionMode);
-  const [qualityPreset, setQualityPreset] = useState<QualityPresetId>('itel_a70_eco');
+  const [hwProbe] = useState<BrowserHardwareProbeResult>(() => probeBrowserHardwareProfile());
+  const [tierOverride, setTierOverride] = useState<CompatibilityTierId | 'auto'>('auto');
+  const activeCompatTier: CompatibilityTierId =
+    tierOverride === 'auto' ? hwProbe.profile.tier : tierOverride;
+  const [qualityPreset, setQualityPreset] = useState<QualityPresetId>(hwProbe.recommendedPreset);
   const [profilerVisible, setProfilerVisible] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 640 : true
   );
   const [sceneEditorOpen, setSceneEditorOpen] = useState(false);
   const [sceneImportError, setSceneImportError] = useState<string | null>(null);
   const [photorealisticOpen, setPhotorealisticOpen] = useState(false);
+  const [engineInspectorOpen, setEngineInspectorOpen] = useState(false);
+  const [renderViewMode, setRenderViewMode] = useState<'pbr' | 'wireframe' | 'clay'>('pbr');
+  const [gridSnapM, setGridSnapM] = useState<number>(0.5);
+  const [qasmKernelSource, setQasmKernelSource] = useState<string>(FRAME_KERNEL_QASM_SOURCE);
+  const [qasmCompileStatus, setQasmCompileStatus] = useState<string>('QVM14 Frame Governor Armed');
+  const qvmKernelRef = useRef<LiveQvmFrameKernel>(new LiveQvmFrameKernel());
+  const [qvmHud, setQvmHud] = useState<LiveQvmTelemetry>(() => ({ ...qvmKernelRef.current.telemetry }));
+  const tierOverrideRef = useRef<CompatibilityTierId>(activeCompatTier);
+  tierOverrideRef.current = activeCompatTier;
+  const renderViewModeRef = useRef<'pbr' | 'wireframe' | 'clay'>(renderViewMode);
+  const dirtyViewModeRef = useRef(false);
+  renderViewModeRef.current = renderViewMode;
+
   const [photoSettings, setPhotoSettings] = useState<PhotorealisticRenderSettings>(() =>
-    createDefaultPhotorealisticSettings('itel_a70_eco')
+    createDefaultPhotorealisticSettings(hwProbe.recommendedPreset)
   );
   const [naniteHud, setNaniteHud] = useState<NaniteClusterTelemetry>({
     virtualizedTriangles: 1440000,
@@ -484,11 +545,14 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
   const settingsRef = useRef<InGameSettings>(inGameSettings);
   settingsRef.current = inGameSettings;
 
-  const oracleLines = [
-    `Oracle (${brief.title}): Gather ${runtimeConfig.shardCount} Resonance Shards around the basalt pillars to unseal the Northern Gate.`,
-    'Tactical Tip: Press Shift or E right as a Sentinel flashes red to execute a Dash Parry stun (+75 score).',
-    'Itel A70 Guard: Physics runs in a zero-GC Circle-vs-AABB arena at <=35 Draw Calls with 15Hz AI token budgeting.',
-  ];
+  const creativeDna = runtimeConfig.creativeDna;
+  const oracleLines = creativeDna?.ui.oracleLines?.length
+    ? creativeDna.ui.oracleLines
+    : [
+        `Oracle (${brief.title}): Gather ${runtimeConfig.shardCount} Resonance Shards around the basalt pillars to unseal the Northern Gate.`,
+        'Tactical Tip: Press Shift or E right as a Sentinel flashes red to execute a Dash Parry stun (+75 score).',
+        `Itel A70 Guard [${activeCompatTier}]: QVM14 bytecode governs physics in a zero-GC Circle-vs-AABB arena at <=35 Draw Calls.`,
+      ];
 
   const initialAutoStart =
     typeof window !== 'undefined' &&
@@ -563,7 +627,8 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
   };
 
   useEffect(() => {
-    document.body.dataset.state = hud.status;
+    document.body.dataset.state =
+      hud.status === 'victory' || hud.status === 'gameover' ? 'gameover' : hud.status;
   }, [hud.status]);
 
   useEffect(() => {
@@ -580,16 +645,23 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
     controlRef.current.status = nextStatus;
     setHud((prev) => ({ ...prev, status: nextStatus }));
     if (nextStatus === 'playing') {
+      if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
       qolbuAudio.playSfx('click');
       qolbuAudio.startMusic();
       fsmCbRef.current?.('RESUME_CLICKED');
     } else if (nextStatus === 'paused') {
+      document.exitPointerLock?.();
       qolbuAudio.stopMusic();
       fsmCbRef.current?.('ESC_OR_BLUR');
-    } else if (nextStatus === 'victory') {
+    } else if (nextStatus === 'victory' || nextStatus === 'gameover') {
+      document.exitPointerLock?.();
       qolbuAudio.stopMusic();
-      qolbuAudio.playSfx('victory');
-      fsmCbRef.current?.('OBJECTIVES_MET');
+      if (nextStatus === 'victory') {
+        qolbuAudio.playSfx('victory');
+        fsmCbRef.current?.('OBJECTIVES_MET');
+      }
     }
   };
 
@@ -778,30 +850,27 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
 
     const width = Math.max(container.clientWidth, 320);
     const height = Math.max(container.clientHeight, 360);
+    const scope = new ResourceScope();
+    const isSoftwareGl = hwProbe.isSoftwareGl;
 
     // Renderer & software-WebGL check with automatic Canvas2D fallback on failure
     let renderer: THREE.WebGLRenderer;
     try {
       renderer = new THREE.WebGLRenderer({
-        antialias: true,
+        antialias: !isSoftwareGl && activeCompatTier !== 'T0',
         powerPreference: 'high-performance',
-        preserveDrawingBuffer: true,
       });
     } catch {
       setFallback2DMode(true);
       return;
     }
 
-    const gl = renderer.getContext();
-    const dbg = gl.getExtension('WEBGL_debug_renderer_info');
-    const rendererStr = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) ?? '') : '';
-    const isSoftwareGl = /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(rendererStr);
-
     renderer.setSize(width, height);
     renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.15;
-    renderer.shadowMap.enabled = !isSoftwareGl;
+    renderer.shadowMap.enabled = !isSoftwareGl && (activeCompatTier === 'T2' || activeCompatTier === 'T3');
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.domElement.style.display = 'block';
     renderer.domElement.style.width = '100%';
@@ -809,7 +878,7 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
 
-    // WebGL context loss & restore safety
+    // WebGL context loss & restore safety via RAII ResourceScope
     const handleContextLost = (e: Event) => {
       e.preventDefault();
       setContextLost(true);
@@ -819,6 +888,10 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
     };
     renderer.domElement.addEventListener('webglcontextlost', handleContextLost);
     renderer.domElement.addEventListener('webglcontextrestored', handleContextRestored);
+    scope.add(() => {
+      renderer.domElement.removeEventListener('webglcontextlost', handleContextLost);
+      renderer.domElement.removeEventListener('webglcontextrestored', handleContextRestored);
+    });
 
     // Scene, Atmosphere & RoomEnvironment
     const initCfg = runtimeCfgRef.current;
@@ -835,6 +908,8 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
       scene.environment = envRenderTarget.texture;
     } catch {
       // Safe fallback when driver lacks float RT support
+    } finally {
+      pmrem.dispose();
     }
 
     const camera = new THREE.PerspectiveCamera(56, width / height, 0.1, 180);
@@ -850,7 +925,7 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
     const sunLight = new THREE.DirectionalLight(0xffe4b5, 2.4);
     sunLight.position.set(16, 28, 14);
     if (!isSoftwareGl) {
-      sunLight.castShadow = true;
+      sunLight.castShadow = activeCompatTier === 'T2' || activeCompatTier === 'T3';
       sunLight.shadow.mapSize.set(1024, 1024);
       sunLight.shadow.camera.near = 2;
       sunLight.shadow.camera.far = 75;
@@ -866,8 +941,9 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
     const shadowTex = createContactShadowTexture();
     const megascans = createMegascansGroundTextures();
     const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy() || 1);
-    megascans.albedoTex.anisotropy = maxAniso;
-    megascans.normalTex.anisotropy = maxAniso;
+    [megascans.albedoTex, megascans.normalTex, megascans.roughnessTex, megascans.aoTex].forEach((t) => {
+      t.anisotropy = maxAniso;
+    });
 
     const groundMat = new THREE.MeshStandardMaterial({
       color: new THREE.Color(initCfg.groundHex),
@@ -881,7 +957,7 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
       metalness: 0.08,
     });
 
-    // Upgrade ground albedo to baked stone asset if available (zero-404 safe; keeps Megascans Normal/Roughness/AO!)
+    // Upgrade ground albedo to baked stone asset if available (zero-404 safe; keeps color=0xffffff when map is bound!)
     let loadedFloorTex: THREE.Texture | null = null;
     const texLoader = new THREE.TextureLoader();
     texLoader.load(
@@ -894,10 +970,11 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
         tex.colorSpace = THREE.SRGBColorSpace;
         tex.wrapS = THREE.RepeatWrapping;
         tex.wrapT = THREE.RepeatWrapping;
-        tex.repeat.set(14, 14);
+        tex.repeat.set(16, 16);
         tex.anisotropy = maxAniso;
         loadedFloorTex = tex;
         groundMat.map = tex;
+        groundMat.color.setHex(0xffffff);
         groundMat.needsUpdate = true;
       },
       undefined,
@@ -906,7 +983,7 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
       }
     );
 
-    const groundGeo = new THREE.CircleGeometry(42, 48);
+    const groundGeo = new THREE.CircleGeometry(56, 48);
     groundGeo.setAttribute('uv2', groundGeo.attributes.uv);
     const ground = new THREE.Mesh(groundGeo, groundMat);
     ground.rotation.x = -Math.PI / 2;
@@ -1009,6 +1086,55 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
     pPlinths.castShadow = true;
     pShafts.castShadow = true;
 
+    // Natural Outer Basalt Rock Outcrop Perimeter (14 instances batched into 1 InstancedMesh -> 1 DC)
+    const rockCount = 14;
+    const rockGeo = new THREE.DodecahedronGeometry(2.1, 0);
+    const rockMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.92,
+      metalness: 0.06,
+    });
+    const rockOutcrops = new THREE.InstancedMesh(rockGeo, rockMat, rockCount);
+    const rockDummy = new THREE.Object3D();
+    const rockTint = new THREE.Color();
+    for (let i = 0; i < rockCount; i++) {
+      const ang = (i / rockCount) * Math.PI * 2 + (i % 2 === 0 ? 0.14 : -0.1);
+      const rad = 32.5 + (i % 3) * 2.2;
+      const sx = 0.85 + ((i * 19) % 30) / 100;
+      const sy = 0.7 + ((i * 13) % 55) / 100;
+      rockDummy.position.set(Math.cos(ang) * rad, sy * 0.65, Math.sin(ang) * rad);
+      rockDummy.rotation.set((i % 5) * 0.2, ang, (i % 3) * 0.15);
+      rockDummy.scale.set(sx, sy, sx * 0.9);
+      rockDummy.updateMatrix();
+      rockOutcrops.setMatrixAt(i, rockDummy.matrix);
+      rockTint.setHSL(0.58, 0.18, 0.08 + ((i * 7) % 10) * 0.008);
+      rockOutcrops.setColorAt(i, rockTint);
+    }
+    rockOutcrops.instanceMatrix.needsUpdate = true;
+    if (rockOutcrops.instanceColor) rockOutcrops.instanceColor.needsUpdate = true;
+    rockOutcrops.computeBoundingSphere();
+    scene.add(rockOutcrops);
+
+    // Zero-GC UniformSpatialGrid Broadphase for Pillar + Gate Collision
+    const obstacleGrid = new UniformSpatialGrid({
+      width: 60,
+      depth: 60,
+      cellSize: 4,
+      maxEntities: 24,
+      originX: -30,
+      originZ: -30,
+    });
+    const obstacleQueryIds: number[] = [];
+    const rebuildObstacleGrid = () => {
+      obstacleGrid.clear();
+      for (let i = 0; i < pillarPositions.length; i++) {
+        const [px, pz] = pillarPositions[i];
+        obstacleGrid.insertAabb(i, px - 1.15, pz - 1.15, px + 1.15, pz + 1.15);
+      }
+      obstacleGrid.insertAabb(pillarPositions.length, -1.7, -13.2, 1.7, -9.8);
+    };
+    rebuildObstacleGrid();
+
     const dummy = new THREE.Object3D();
     const syncPillarMatrices = (scaleY: number) => {
       pillarPositions.forEach(([px, pz], idx) => {
@@ -1043,6 +1169,7 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
       pShafts.instanceMatrix.needsUpdate = true;
       pBands.instanceMatrix.needsUpdate = true;
       pCaps.instanceMatrix.needsUpdate = true;
+      [pShadows, pPlinths, pShafts, pBands, pCaps].forEach((m) => m.computeBoundingSphere());
     };
     syncPillarMatrices(initCfg.pillarScale);
     scene.add(pShadows, pPlinths, pShafts, pBands, pCaps);
@@ -1200,10 +1327,17 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
     syncShardMatrices();
 
     // 3 Distinct Enemy Archetypes + Attack Token Pool + Flash/KO State
-    const attackTokens = new AttackTokenPool(2);
+    const attackTokens = new AttackTokenPool(initCfg.creativeDna?.ai.attackTokenCap ?? 2);
+    const enemyMeshes = [
+      buildEnemyGroup('swarmer'),
+      buildEnemyGroup('flanker'),
+      buildEnemyGroup('turret'),
+    ];
     const enemies: Array<{
       archetype: 'swarmer' | 'flanker' | 'turret';
       group: THREE.Group;
+      hullMat: THREE.MeshStandardMaterial;
+      glowMat: THREE.MeshStandardMaterial;
       home: THREE.Vector3;
       hp: number;
       cooldown: number;
@@ -1212,15 +1346,38 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
       koTimer: number;
       telegraphTimer: number;
       telegraphPlayed: boolean;
+      baseScale: number;
     }> = [
-      { archetype: 'swarmer', group: buildEnemyGroup('swarmer', shadowTex), home: new THREE.Vector3(initialTopo.enemyHomes[0][0], 0, initialTopo.enemyHomes[0][1]), hp: 2, cooldown: 0, stunTimer: 0, flashTimer: 0, koTimer: 0, telegraphTimer: 0, telegraphPlayed: false },
-      { archetype: 'flanker', group: buildEnemyGroup('flanker', shadowTex), home: new THREE.Vector3(initialTopo.enemyHomes[1][0], 0, initialTopo.enemyHomes[1][1]), hp: 2, cooldown: 0, stunTimer: 0, flashTimer: 0, koTimer: 0, telegraphTimer: 0, telegraphPlayed: false },
-      { archetype: 'turret', group: buildEnemyGroup('turret', shadowTex), home: new THREE.Vector3(initialTopo.enemyHomes[2][0], 0, initialTopo.enemyHomes[2][1]), hp: 3, cooldown: 1.4, stunTimer: 0, flashTimer: 0, koTimer: 0, telegraphTimer: 0, telegraphPlayed: false },
+      { archetype: 'swarmer', ...enemyMeshes[0], home: new THREE.Vector3(initialTopo.enemyHomes[0][0], 0, initialTopo.enemyHomes[0][1]), hp: 2, cooldown: 0, stunTimer: 0, flashTimer: 0, koTimer: 0, telegraphTimer: 0, telegraphPlayed: false, baseScale: initCfg.creativeDna?.npcs[0]?.scale ?? 1 },
+      { archetype: 'flanker', ...enemyMeshes[1], home: new THREE.Vector3(initialTopo.enemyHomes[1][0], 0, initialTopo.enemyHomes[1][1]), hp: 2, cooldown: 0, stunTimer: 0, flashTimer: 0, koTimer: 0, telegraphTimer: 0, telegraphPlayed: false, baseScale: initCfg.creativeDna?.npcs[1]?.scale ?? 1 },
+      { archetype: 'turret', ...enemyMeshes[2], home: new THREE.Vector3(initialTopo.enemyHomes[2][0], 0, initialTopo.enemyHomes[2][1]), hp: 3, cooldown: 1.4, stunTimer: 0, flashTimer: 0, koTimer: 0, telegraphTimer: 0, telegraphPlayed: false, baseScale: initCfg.creativeDna?.npcs[2]?.scale ?? 1 },
     ];
+    const enemyShadowInstances = new THREE.InstancedMesh(new THREE.PlaneGeometry(1.5, 1.5), pShadowMat, enemies.length);
+    enemyShadowInstances.frustumCulled = false;
+    scene.add(enemyShadowInstances);
+    const syncEnemyShadows = () => {
+      for (let i = 0; i < enemies.length; i++) {
+        const e = enemies[i];
+        if (e.group.visible && e.koTimer <= 0) {
+          dummy.position.set(e.group.position.x, 0.02, e.group.position.z);
+          dummy.rotation.set(-Math.PI / 2, 0, 0);
+          dummy.scale.set(1, 1, 1);
+        } else {
+          dummy.position.set(0, -50, 0);
+          dummy.scale.set(0, 0, 0);
+        }
+        dummy.updateMatrix();
+        enemyShadowInstances.setMatrixAt(i, dummy.matrix);
+      }
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      enemyShadowInstances.instanceMatrix.needsUpdate = true;
+    };
     enemies.forEach((e) => {
       e.group.position.copy(e.home);
       scene.add(e.group);
     });
+    syncEnemyShadows();
 
     const syncTopologyFromConfig = (cfg: GameRuntimeConfig) => {
       const nextKey = `${cfg.variationSeed ?? 0x13579bdf}:${cfg.layoutTopology ?? 'ring_sanctuary'}`;
@@ -1234,6 +1391,7 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
         pillarPositions[i][0] = nextTopo.pillarPositions[i][0];
         pillarPositions[i][1] = nextTopo.pillarPositions[i][1];
       }
+      rebuildObstacleGrid();
       for (let i = 0; i < shards.length && i < nextTopo.shardCoords.length; i++) {
         shards[i].basePos.set(nextTopo.shardCoords[i][0], 0, nextTopo.shardCoords[i][1]);
       }
@@ -1243,6 +1401,7 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
           enemies[i].group.position.copy(enemies[i].home);
         }
       }
+      syncEnemyShadows();
     };
 
     // Pooled Impact Particles (64 pre-allocated inside 1 InstancedMesh — Zero GC & 1 DC!)
@@ -1368,14 +1527,26 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
     const resolveObstacleCollisions = (x: number, z: number, radius: number): void => {
       let rx = x;
       let rz = z;
-      for (let i = 0; i < pillarPositions.length; i++) {
-        const [px, pz] = pillarPositions[i];
-        resolveCircleAabbCollision(rx, rz, radius, px, pz, 1.05, 1.05, collisionScratch);
+      const hitCount = obstacleGrid.queryAabb(
+        rx - radius - 1.2,
+        rz - radius - 1.2,
+        rx + radius + 1.2,
+        rz + radius + 1.2,
+        obstacleQueryIds
+      );
+      for (let q = 0; q < hitCount; q++) {
+        const obsIdx = obstacleQueryIds[q];
+        if (obsIdx < pillarPositions.length) {
+          const [px, pz] = pillarPositions[obsIdx];
+          resolveCircleAabbCollision(rx, rz, radius, px, pz, 1.05, 1.05, collisionScratch);
+        } else {
+          resolveCircleAabbCollision(rx, rz, radius, 0, -11.5, 1.65, 1.65, collisionScratch);
+        }
         rx = collisionScratch.x;
         rz = collisionScratch.z;
       }
-      // Central Sanctuary Gate Pedestal collider (0, -11.5)
-      resolveCircleAabbCollision(rx, rz, radius, 0, -11.5, 1.65, 1.65, collisionScratch);
+      collisionScratch.x = rx;
+      collisionScratch.z = rz;
     };
 
     const clearHeldInputs = () => {
@@ -1434,6 +1605,7 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
         e.group.rotation.set(0, 0, 0);
         e.group.position.copy(e.home);
       });
+      syncEnemyShadows();
       bolts.forEach((b) => {
         b.life = 0;
       });
@@ -1604,22 +1776,26 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
       if (typeof gl2.fenceSync === 'function') {
         const sync = gl2.fenceSync(gl2.SYNC_GPU_COMMANDS_COMPLETE, 0);
         gl2.flush();
+        if (!sync) {
+          timeoutId = window.setTimeout(fn, 140);
+          return;
+        }
         let polls = 0;
         const poll = () => {
           if (disposed) {
-            if (sync) gl2.deleteSync(sync);
+            gl2.deleteSync(sync);
             return;
           }
           polls += 1;
-          const res = sync ? gl2.clientWaitSync(sync, 0, 0) : gl2.ALREADY_SIGNALED;
-          if ((res === gl2.WAIT_FAILED || res === gl2.TIMEOUT_EXPIRED) && polls < 6) {
-            timeoutId = window.setTimeout(poll, 24);
+          const status = gl2.getSyncParameter(sync, gl2.SYNC_STATUS);
+          if (status === gl2.UNSIGNALED && polls < 24) {
+            timeoutId = window.setTimeout(poll, 8);
           } else {
-            if (sync) gl2.deleteSync(sync);
+            gl2.deleteSync(sync);
             timeoutId = window.setTimeout(fn, 140);
           }
         };
-        timeoutId = window.setTimeout(poll, 80);
+        timeoutId = window.setTimeout(poll, 8);
       } else {
         timeoutId = window.setTimeout(fn, 140);
       }
@@ -1628,6 +1804,8 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
     if (!isSoftwareGl) {
       renderer.compile(scene, camera);
     }
+
+    let lastFrameExecMs = 16.6;
 
     const tick = () => {
       if (disposed) return;
@@ -1641,23 +1819,45 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
       const tickStart = performance.now();
       const rawDt = (tickStart - lastTime) / 1000;
       lastTime = tickStart;
-      const dt = fastClampDt(rawDt);
       const activeCfg = runtimeCfgRef.current;
       const activePhoto = photoSettingsRef.current;
+      const activeTier = tierOverrideRef.current;
+      const camDistEstimate = Math.max(2, camera.position.distanceTo(sim.camLook));
 
-      // Apply live Style Bible, Scene Editor & 8-Layer Photorealistic Stack updates (Zero GC)
+      // Execute Precompiled Zero-GC QVM14 Frame Kernel (clamps dt, computes LOD, checks thermal budget & rebase)
+      const qvmOut = qvmKernelRef.current.stepZeroAlloc(
+        rawDt,
+        sim.moveDir.x * activeCfg.moveSpeed * 0.033,
+        sim.moveDir.z * activeCfg.moveSpeed * 0.033,
+        hero.root.position.x,
+        hero.root.position.z,
+        camDistEstimate,
+        activeTier,
+        lastFrameExecMs,
+        isSoftwareGl,
+        activePhoto.tsrRenderScale,
+        typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1
+      );
+      const dt = qvmOut.clampedDt;
+
+      // Apply live Style Bible, Scene Editor, Creative DNA & 8-Layer Photorealistic Stack updates (Zero GC)
       if (dirtyVisualsRef.current || dirtyPhotoRef.current) {
         dirtyVisualsRef.current = false;
         dirtyPhotoRef.current = false;
+        const dna = activeCfg.creativeDna;
+        const sunElev = dna?.graphic.sunElevationDeg ?? activePhoto.sunElevationDeg;
+        const sunAzim = dna?.graphic.sunAzimuthDeg ?? activePhoto.sunAzimuthDeg;
         const atmo = computeAtmosphereState(
-          activePhoto.sunElevationDeg,
-          activePhoto.sunAzimuthDeg,
+          sunElev,
+          sunAzim,
           activeCfg.skyHex
         );
         bgColor.setHex(atmo.skyZenithHex);
         fog.color.setHex(atmo.fogHorizonHex);
         fog.density = activeCfg.fogDensity;
-        groundMat.color.set(activeCfg.groundHex);
+        if (!loadedFloorTex) {
+          groundMat.color.set(activeCfg.groundHex);
+        }
         groundMat.normalScale.set(
           0.75 * activePhoto.megascansDetailIntensity,
           0.75 * activePhoto.megascansDetailIntensity
@@ -1665,6 +1865,22 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
         shardCrystalMat.color.set(activeCfg.accentHex);
         shardCrystalMat.emissive.set(activeCfg.accentHex);
         bronzeMat.color.set(activeCfg.accentHex);
+        if (dna) {
+          hero.armorMat.color.set(dna.character.armorHex);
+          hero.trimMat.color.set(dna.character.trimHex);
+          hero.coreMat.color.set(dna.character.coreHex);
+          hero.coreMat.emissive.set(dna.character.coreHex);
+          hero.capeMat.color.set(dna.character.capeHex);
+          for (let i = 0; i < enemies.length; i++) {
+            const npcDna = dna.npcs[i];
+            if (npcDna) {
+              enemies[i].hullMat.color.set(npcDna.hullHex);
+              enemies[i].glowMat.color.set(npcDna.glowHex);
+              enemies[i].glowMat.emissive.set(npcDna.glowHex);
+              enemies[i].baseScale = npcDna.scale;
+            }
+          }
+        }
         sunLight.position.set(atmo.sunDirX * 32, atmo.sunDirY * 32, atmo.sunDirZ * 32);
         sunLight.color.setHex(atmo.sunColorHex);
         sunLight.intensity = 2.4 * activeCfg.sunWarmth * atmo.sunLuminance;
@@ -1675,8 +1891,8 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
           activePhoto.volumetricGodRays,
           atmo.sunColorHex
         );
-        waterUniforms.uCausticsStrength.value = activePhoto.waterCausticsStrength;
-        clothUniforms.uClothWind.value = activePhoto.chaosClothWind;
+        waterUniforms.uCausticsStrength.value = dna?.audiovisual.waterCausticsStrength ?? activePhoto.waterCausticsStrength;
+        clothUniforms.uClothWind.value = dna?.audiovisual.chaosClothWind ?? activePhoto.chaosClothWind;
         sssUniforms.uSssStrength.value = activePhoto.metahumanSssStrength;
         syncTopologyFromConfig(activeCfg);
         syncPillarMatrices(activeCfg.pillarScale);
@@ -1686,49 +1902,75 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
         syncShardMatrices();
       }
 
+      if (dirtyViewModeRef.current) {
+        dirtyViewModeRef.current = false;
+        const viewMode = renderViewModeRef.current;
+        scene.traverse((obj) => {
+          const m = obj as THREE.Mesh;
+          if (!m.isMesh) return;
+          const mats = Array.isArray(m.material) ? m.material : [m.material];
+          for (let i = 0; i < mats.length; i++) {
+            const mat = mats[i] as THREE.MeshStandardMaterial | undefined;
+            if (mat && 'wireframe' in mat) {
+              mat.wireframe = viewMode === 'wireframe';
+            }
+          }
+        });
+        scene.overrideMaterial =
+          viewMode === 'clay'
+            ? (scene.userData.clayMat ??
+              (scene.userData.clayMat = new THREE.MeshStandardMaterial({
+                color: 0xcbd5e1,
+                roughness: 0.78,
+                metalness: 0.05,
+              })))
+            : null;
+      }
+
       // Handle queued actions
       if (controlRef.current.restartQueued) {
         controlRef.current.restartQueued = false;
         resetWorld();
       }
 
-      if (controlRef.current.captureQueued) {
-        controlRef.current.captureQueued = false;
-        try {
-          const url = renderer.domElement.toDataURL('image/png');
-          captureCbRef.current?.(url);
-        } catch {
-          // Ignore canvas capture restrictions
-        }
-      }
-
       // FPS counter
       sim.fpsSampleTimer += rawDt > 0 ? rawDt : dt;
       sim.fpsFrameCount += 1;
       if (sim.fpsSampleTimer >= 0.5) {
-        sim.measuredFps = Math.min(60, Math.max(12, Math.round(sim.fpsFrameCount / sim.fpsSampleTimer)));
+        sim.measuredFps = Math.min(120, Math.max(12, Math.round(sim.fpsFrameCount / sim.fpsSampleTimer)));
         sim.fpsFrameCount = 0;
         sim.fpsSampleTimer = 0;
       }
 
-      // Quality & TSR / FSR Render Scale
+      // Quality, Thermal Governor & Hardware-Tier Adaptive Render Scale
       const qMode = controlRef.current.qualityPreset;
-      if (!isSoftwareGl) {
-        const baseDpr = qMode === 'itel_a70_eco' ? 0.85 : qMode === 'hd_stylized' ? 1.25 : Math.min(window.devicePixelRatio || 1, 2);
-        const targetRatio = Math.max(0.6, Math.min(2, baseDpr * activePhoto.tsrRenderScale));
-        if (Math.abs(renderer.getPixelRatio() - targetRatio) > 0.05) {
-          renderer.setPixelRatio(targetRatio);
-          composer?.setPixelRatio(targetRatio);
-        }
+      renderer.shadowMap.enabled = qvmOut.shadowsAllowed;
+      sunLight.castShadow = qvmOut.shadowsAllowed;
+      if (!isSoftwareGl && Math.abs(renderer.getPixelRatio() - qvmOut.effectiveDpr) > 0.05) {
+        renderer.setPixelRatio(qvmOut.effectiveDpr);
+        composer?.setPixelRatio(qvmOut.effectiveDpr);
       }
 
       // Update active simulation when playing
+      const dnaLive = activeCfg.creativeDna;
+      const staminaRegenRate = dnaLive?.physics.staminaRegenPerSec ?? 18;
+      const dashCooldownSec = dnaLive?.io.dashCooldownSec ?? 0.7;
+      const inputBufferSec = (dnaLive?.io.inputBufferMs ?? 120) / 1000;
+      const coyoteTimeSec = (dnaLive?.io.coyoteMs ?? 140) / 1000;
+      const dashMult = dnaLive?.physics.dashMultiplier ?? 2.1;
+      const pickupRadiusM = dnaLive?.gameplay.pickupRadius ?? 1.65;
+      const parryHealHp = dnaLive?.gameplay.parryHealHp ?? 0;
+      const bonusPickupScore = dnaLive?.gameplay.bonusScorePerPickup ?? 0;
+      const hitstopSec = (dnaLive?.audiovisual.hitstopMs ?? 40) / 1000;
+      const traumaScale = dnaLive?.audiovisual.cameraTraumaScale ?? 1.0;
+      const burstCount = dnaLive?.audiovisual.particleBurstCount ?? 12;
+
       if (controlRef.current.status === 'playing') {
         if (sim.hitstopTimer > 0) {
           sim.hitstopTimer = Math.max(0, sim.hitstopTimer - dt);
         } else {
           sim.elapsedSec += dt;
-          sim.stamina = Math.min(100, sim.stamina + 18 * dt);
+          sim.stamina = Math.min(100, sim.stamina + staminaRegenRate * dt);
           sim.dashCooldown = Math.max(0, sim.dashCooldown - dt);
           sim.invulnTimer = Math.max(0, sim.invulnTimer - dt);
 
@@ -1746,17 +1988,17 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
             sim.moveDir.normalize();
           }
 
-          // Input Buffering (0.12s window)
+          // Input Buffering (DNA-tuned window)
           if (controlRef.current.dashQueued) {
             controlRef.current.dashQueued = false;
-            sim.dashBufferTimer = 0.12;
+            sim.dashBufferTimer = inputBufferSec;
           } else {
             sim.dashBufferTimer = Math.max(0, sim.dashBufferTimer - dt);
           }
 
           if (controlRef.current.jumpQueued) {
             controlRef.current.jumpQueued = false;
-            sim.jumpBufferTimer = 0.12;
+            sim.jumpBufferTimer = inputBufferSec;
           } else {
             sim.jumpBufferTimer = Math.max(0, sim.jumpBufferTimer - dt);
           }
@@ -1765,13 +2007,13 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
           if (sim.dashBufferTimer > 0 && sim.dashCooldown <= 0 && sim.stamina >= 25) {
             sim.dashBufferTimer = 0;
             sim.dashTimer = 0.18;
-            sim.dashCooldown = 0.7;
+            sim.dashCooldown = dashCooldownSec;
             sim.stamina -= 25;
             sim.scaleX = 1.16;
             sim.scaleY = 0.88;
-            sim.trauma = Math.min(1, sim.trauma + 0.3);
+            sim.trauma = Math.min(1, sim.trauma + 0.3 * traumaScale);
             qolbuAudio.playSfx('dash');
-            spawnBurst(hero.root.position, 12);
+            spawnBurst(hero.root.position, burstCount);
             fsmCbRef.current?.('ACTION_PRESSED');
 
             // Check strike against nearby enemies (with Parry bonus on telegraphed attacks)
@@ -1783,11 +2025,14 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
                 enemy.hp -= parriedTelegraph ? 2 : 1;
                 enemy.stunTimer = 1.3;
                 enemy.flashTimer = 0.1;
-                sim.hitstopTimer = 0.04;
-                sim.trauma = Math.min(1, sim.trauma + 0.45);
+                sim.hitstopTimer = hitstopSec;
+                sim.trauma = Math.min(1, sim.trauma + 0.45 * traumaScale);
                 sim.score += parriedTelegraph ? 150 : 75;
+                if (parriedTelegraph && parryHealHp > 0) {
+                  sim.hp = Math.min(100, sim.hp + parryHealHp);
+                }
                 qolbuAudio.playSfx(parriedTelegraph ? 'parry' : 'hit');
-                spawnBurst(enemy.group.position, 14);
+                spawnBurst(enemy.group.position, Math.min(20, burstCount + 2));
                 if (enemy.hp <= 0) {
                   enemy.koTimer = 0.35;
                   attackTokens.release(idx);
@@ -1797,7 +2042,7 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
             }
           }
 
-          const speed = sim.dashTimer > 0 ? activeCfg.moveSpeed * 2.1 : activeCfg.moveSpeed;
+          const speed = sim.dashTimer > 0 ? activeCfg.moveSpeed * dashMult : activeCfg.moveSpeed;
           if (sim.dashTimer > 0) sim.dashTimer = Math.max(0, sim.dashTimer - dt);
 
           const rawNextX = hero.root.position.x + sim.moveDir.x * speed * dt;
@@ -1842,7 +2087,7 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
 
           // Jump with coyote time & input buffer
           if (sim.grounded) {
-            sim.coyoteTimer = 0.14;
+            sim.coyoteTimer = coyoteTimeSec;
           } else {
             sim.coyoteTimer = Math.max(0, sim.coyoteTimer - dt);
           }
@@ -1870,10 +2115,12 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
             sim.grounded = true;
           }
 
-          // Exponential spring recovery for Hero squash & stretch
+          // Exponential spring recovery for Hero squash & stretch + DNA body proportions
           sim.scaleX = stepExponentialDamp(sim.scaleX, 1, 14, dt);
           sim.scaleY = stepExponentialDamp(sim.scaleY, 1, 14, dt);
-          hero.root.scale.set(sim.scaleX, sim.scaleY, sim.scaleX);
+          const heroW = dnaLive?.character.shoulderScale ?? 1;
+          const heroH = dnaLive?.character.heightScale ?? 1;
+          hero.root.scale.set(sim.scaleX * heroW, sim.scaleY * heroH, sim.scaleX * heroW);
 
           // Collect Shards (InstancedMesh zero-allocation update)
           let shardDirty = false;
@@ -1882,12 +2129,12 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
             if (!s.active || s.collected) continue;
             s.spin += 2.2 * dt;
             shardDirty = true;
-            if (s.basePos.distanceTo(hero.root.position) < 1.65) {
+            if (s.basePos.distanceTo(hero.root.position) < pickupRadiusM) {
               s.collected = true;
               sim.shardsCollected += 1;
-              sim.score += 200;
+              sim.score += 200 + bonusPickupScore;
               qolbuAudio.playSfx('pickup');
-              spawnBurst(s.basePos, 12);
+              spawnBurst(s.basePos, burstCount);
             }
           }
           if (shardDirty) syncShardMatrices();
@@ -1927,21 +2174,21 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
             if (!enemy.group.visible) continue;
             if (enemy.flashTimer > 0) {
               enemy.flashTimer = Math.max(0, enemy.flashTimer - dt);
-              enemy.group.scale.setScalar(1.14);
+              enemy.group.scale.setScalar(1.14 * enemy.baseScale);
             } else if (enemy.koTimer > 0) {
               enemy.koTimer = Math.max(0, enemy.koTimer - dt);
               const t = Math.max(0.05, enemy.koTimer / 0.35);
-              enemy.group.scale.set(t, t, t);
+              enemy.group.scale.set(t * enemy.baseScale, t * enemy.baseScale, t * enemy.baseScale);
               enemy.group.rotation.z = (1 - t) * 1.4;
               if (enemy.koTimer <= 0) {
                 enemy.group.visible = false;
               }
             } else {
-              enemy.group.scale.set(1, 1, 1);
+              enemy.group.scale.setScalar(enemy.baseScale);
             }
           }
 
-          // 15Hz AI Decimation Tick with Attack Token Crowd Pool + Telegraph Windup
+          // 15Hz AI Decimation Tick with Attack Token Crowd Pool + DNA BT Policies + Telegraph Windup
           sim.aiAccumulator += dt;
           if (sim.aiAccumulator >= 1 / QOLBU_CONSTANTS.AI_TICK_HZ) {
             const aiDt = sim.aiAccumulator;
@@ -1958,6 +2205,9 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
                 enemy.telegraphPlayed = false;
                 continue;
               }
+              const npcDna = dnaLive?.npcs[idx];
+              const npcSpeed = activeCfg.enemySpeed * (npcDna?.speedMul ?? 1);
+              const policy = npcDna?.btPolicy;
               const toHero = sim.tempVec.subVectors(hero.root.position, enemy.group.position);
               toHero.y = 0;
               const dist = toHero.length();
@@ -1968,30 +2218,23 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
                 attackTokens.release(idx);
               }
 
-              if (enemy.archetype === 'swarmer' && dist > 0.4 && dist < 18 && hasToken) {
-                toHero.normalize();
-                const ex = enemy.group.position.x + toHero.x * activeCfg.enemySpeed * aiDt;
-                const ez = enemy.group.position.z + toHero.z * activeCfg.enemySpeed * aiDt;
-                resolveObstacleCollisions(ex, ez, 0.52);
-                enemy.group.position.x = collisionScratch.x;
-                enemy.group.position.z = collisionScratch.z;
-                enemy.group.lookAt(hero.root.position.x, 0, hero.root.position.z);
-              } else if (enemy.archetype === 'flanker' && dist > 0.5 && dist < 20 && hasToken) {
-                toHero.normalize();
-                const tangentX = -toHero.z;
-                const tangentZ = toHero.x;
-                const ex = enemy.group.position.x + (toHero.x * (activeCfg.enemySpeed * 0.7) + tangentX * (activeCfg.enemySpeed * 0.78)) * aiDt;
-                const ez = enemy.group.position.z + (toHero.z * (activeCfg.enemySpeed * 0.7) + tangentZ * (activeCfg.enemySpeed * 0.78)) * aiDt;
-                resolveObstacleCollisions(ex, ez, 0.52);
-                enemy.group.position.x = collisionScratch.x;
-                enemy.group.position.z = collisionScratch.z;
-                enemy.group.lookAt(hero.root.position.x, 0, hero.root.position.z);
-              } else if (enemy.archetype === 'turret') {
-                if (enemy.group.children[3]) {
-                  enemy.group.children[3].rotation.y += 2.2 * aiDt;
+              if (enemy.archetype === 'turret') {
+                if (enemy.group.children[2]) {
+                  enemy.group.children[2].rotation.y += 2.2 * aiDt;
+                }
+                if (policy === 'kiting_orbit' && dist > 3 && dist < 18) {
+                  toHero.normalize();
+                  const tx = -toHero.z;
+                  const tz = toHero.x;
+                  const radial = dist < (npcDna?.kiteRadius ?? 8) ? -0.35 : 0.25;
+                  const ex = enemy.group.position.x + (toHero.x * radial + tx * 0.65) * npcSpeed * aiDt;
+                  const ez = enemy.group.position.z + (toHero.z * radial + tz * 0.65) * npcSpeed * aiDt;
+                  resolveObstacleCollisions(ex, ez, 0.52);
+                  enemy.group.position.x = collisionScratch.x;
+                  enemy.group.position.z = collisionScratch.z;
                 }
                 enemy.cooldown -= aiDt;
-                if (enemy.cooldown <= 0.45 && enemy.cooldown > 0 && dist < 19) {
+                if (enemy.cooldown <= (npcDna?.telegraphSec ?? 0.45) && enemy.cooldown > 0 && dist < 19) {
                   enemy.telegraphTimer = enemy.cooldown;
                   if (!enemy.telegraphPlayed) {
                     enemy.telegraphPlayed = true;
@@ -1999,7 +2242,7 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
                   }
                 }
                 if (enemy.cooldown <= 0 && dist < 19 && hasToken) {
-                  enemy.cooldown = 2.4;
+                  enemy.cooldown = npcDna?.cooldownSec ?? 2.4;
                   enemy.telegraphTimer = 0;
                   enemy.telegraphPlayed = false;
                   const bolt = bolts[boltCursor % bolts.length];
@@ -2009,10 +2252,34 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
                   bolt.vel.copy(toHero).multiplyScalar(7.5);
                   bolt.life = 2.5;
                 }
+              } else if (dist > 0.45 && dist < 20 && hasToken) {
+                toHero.normalize();
+                const tangentX = -toHero.z;
+                const tangentZ = toHero.x;
+                const flankSign = Math.sign(npcDna?.flankAngleDeg ?? 45) || 1;
+                let dirX = toHero.x;
+                let dirZ = toHero.z;
+                if (policy === 'spiral_feint') {
+                  const wobble = Math.sin(sim.aiTickCount * 0.35 + idx) * 0.7;
+                  dirX = toHero.x * 0.68 + tangentX * flankSign * (0.62 + wobble * 0.25);
+                  dirZ = toHero.z * 0.68 + tangentZ * flankSign * (0.62 + wobble * 0.25);
+                } else if (policy === 'kiting_orbit' || enemy.archetype === 'flanker') {
+                  dirX = toHero.x * 0.62 + tangentX * flankSign * 0.78;
+                  dirZ = toHero.z * 0.62 + tangentZ * flankSign * 0.78;
+                } else if (policy === 'phase_stalker' && dist > 6) {
+                  dirX = toHero.x * 1.18;
+                  dirZ = toHero.z * 1.18;
+                }
+                const ex = enemy.group.position.x + dirX * npcSpeed * aiDt;
+                const ez = enemy.group.position.z + dirZ * npcSpeed * aiDt;
+                resolveObstacleCollisions(ex, ez, 0.52);
+                enemy.group.position.x = collisionScratch.x;
+                enemy.group.position.z = collisionScratch.z;
+                enemy.group.lookAt(hero.root.position.x, 0, hero.root.position.z);
               }
 
               if (idx < 2 && dist < 3.0) {
-                enemy.telegraphTimer = Math.max(enemy.telegraphTimer, 0.25);
+                enemy.telegraphTimer = Math.max(enemy.telegraphTimer, npcDna?.telegraphSec ?? 0.25);
               } else if (idx < 2) {
                 enemy.telegraphTimer = Math.max(0, enemy.telegraphTimer - aiDt);
               }
@@ -2020,11 +2287,12 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
               if (dist < 1.35 && sim.invulnTimer <= 0 && idx < 2) {
                 sim.hp = Math.max(0, sim.hp - 14);
                 sim.invulnTimer = 0.85;
-                sim.trauma = Math.min(1, sim.trauma + 0.55);
+                sim.trauma = Math.min(1, sim.trauma + 0.55 * traumaScale);
                 qolbuAudio.playSfx('hit');
                 spawnBurst(hero.root.position, 8);
               }
             }
+            syncEnemyShadows();
             qolbuAudio.setIntensity(anyClose ? 'combat' : 'explore');
           }
 
@@ -2154,6 +2422,23 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
       }
 
       const damp = 1 - Math.exp(-6.5 * dt);
+      // Analytical wall/pillar occlusion pull-in (zero-GC, zero recursive scene raycast)
+      const pullFrac =
+        preset === 'third_person' && projMode === '3d_pbr'
+          ? computeCameraWallPullInFraction(
+              sim.camTarget.x,
+              sim.camTarget.z,
+              sim.camDesired.x,
+              sim.camDesired.z,
+              pillarPositions
+            )
+          : 1;
+      if (pullFrac < 0.99) {
+        sim.camDesired.x = sim.camTarget.x + (sim.camDesired.x - sim.camTarget.x) * pullFrac;
+        sim.camDesired.y = sim.camTarget.y + (sim.camDesired.y - sim.camTarget.y) * Math.max(0.55, pullFrac);
+        sim.camDesired.z = sim.camTarget.z + (sim.camDesired.z - sim.camTarget.z) * pullFrac;
+      }
+
       camera.position.lerp(sim.camDesired, damp);
       sim.camLook.lerp(sim.camTarget, damp);
 
@@ -2169,7 +2454,7 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
 
       const usePostComposer =
         Boolean(composer && bloomPass && cameraLensPass) &&
-        !isSoftwareGl &&
+        qvmOut.postFxAllowed &&
         qMode !== 'itel_a70_eco';
 
       if (usePostComposer && composer && bloomPass && cameraLensPass) {
@@ -2183,6 +2468,16 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
         composer.render();
       } else {
         renderer.render(scene, camera);
+      }
+
+      if (controlRef.current.captureQueued) {
+        controlRef.current.captureQueued = false;
+        try {
+          const url = renderer.domElement.toDataURL('image/png');
+          captureCbRef.current?.(url);
+        } catch {
+          // Ignore canvas capture restrictions
+        }
       }
 
       camera.getWorldDirection(camForwardScratch);
@@ -2203,6 +2498,7 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
       );
 
       const frameMs = Math.max(0.4, performance.now() - tickStart);
+      lastFrameExecMs = frameMs;
       const dc = renderer.info.render.calls;
       const tris = renderer.info.render.triangles;
       const meshMb = Number((38 + (tris / 60000) * 26).toFixed(1));
@@ -2262,6 +2558,7 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
       if (hudSyncTimer >= 0.45) {
         hudSyncTimer = 0;
         setNaniteHud({ ...naniteScratch });
+        setQvmHud({ ...qvmOut });
         setHud((prev) => ({
           ...prev,
           hp: Math.round(sim.hp),
@@ -2292,8 +2589,7 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onVisibilityOrBlur);
       document.removeEventListener('visibilitychange', onVisibilityOrBlur);
-      renderer.domElement.removeEventListener('webglcontextlost', handleContextLost);
-      renderer.domElement.removeEventListener('webglcontextrestored', handleContextRestored);
+      scope.dispose();
       resizeObserver.disconnect();
       qolbuAudio.stopMusic();
 
@@ -2310,6 +2606,9 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
           mat.dispose();
         }
       });
+      if (scene.userData.clayMat) {
+        (scene.userData.clayMat as THREE.Material).dispose();
+      }
       shadowTex.dispose();
       megascans.albedoTex.dispose();
       megascans.normalTex.dispose();
@@ -2323,7 +2622,6 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
       bloomPass?.dispose();
       composer?.dispose();
       if (envRenderTarget) envRenderTarget.dispose();
-      pmrem.dispose();
       renderer.dispose();
       renderer.domElement.remove();
     };
@@ -2342,23 +2640,23 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
       {/* Top Toolbar Above 3D Viewport */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/90 px-4 py-3">
         <div className="min-w-0">
-          <div className="flex items-center gap-2 text-xs font-medium text-slate-500 dark:text-slate-400">
-            <span className="font-mono text-amber-600 dark:text-amber-400">QOLBU ENGINE v13.0</span>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs font-medium text-slate-500 dark:text-slate-400">
+            <span className="font-mono text-amber-600 dark:text-amber-400 whitespace-nowrap shrink-0">QOLBU ENGINE v13.0</span>
             <span>·</span>
-            <span className="truncate">{brief.title}</span>
-            <span>·</span>
-            <span className="hidden sm:inline font-mono text-[11px] text-sky-600 dark:text-sky-400">
+            <span className="truncate max-w-[170px] sm:max-w-xs">{brief.title}</span>
+            <span className="hidden sm:inline">·</span>
+            <span className="hidden sm:inline font-mono text-[11px] text-sky-600 dark:text-sky-400 whitespace-nowrap shrink-0">
               {runtimeConfig.layoutTopology ?? 'ring_sanctuary'}
             </span>
-            <span className="hidden sm:inline">·</span>
-            <span className="tabular-nums">{hud.drawCalls}/35 DC</span>
+            <span>·</span>
+            <span className="tabular-nums whitespace-nowrap shrink-0">{hud.drawCalls}/35 DC</span>
           </div>
           <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white truncate">
             Live 3D Sanctuary Arena &amp; Itel A70 Runtime Inspector
           </h2>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
           <select
             aria-label="Dimension Projection Mode"
             value={localProjection}
@@ -2368,7 +2666,7 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
               controlRef.current.projectionMode = next;
               onProjectionChange?.(next);
             }}
-            className="h-9 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 text-xs font-medium text-slate-800 dark:text-slate-200"
+            className="h-9 sm:h-8 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2 text-[11px] font-medium text-slate-800 dark:text-slate-200"
           >
             <option value="3d_pbr">Mode: 3D PBR</option>
             <option value="2.5d_isometric">Mode: 2.5D Isometric</option>
@@ -2380,7 +2678,7 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
             aria-label="Camera Preset"
             value={cameraPreset}
             onChange={(e) => setCameraPreset(e.target.value as CameraPreset3D)}
-            className="h-9 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 text-xs font-medium text-slate-800 dark:text-slate-200"
+            className="h-9 sm:h-8 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2 text-[11px] font-medium text-slate-800 dark:text-slate-200"
           >
             <option value="third_person">Camera: Third-Person</option>
             <option value="isometric">Camera: Isometric</option>
@@ -2391,19 +2689,27 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
           <select
             aria-label="Device Quality Preset"
             value={qualityPreset}
-            onChange={(e) => setQualityPreset(e.target.value as QualityPresetId)}
-            className="h-9 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 text-xs font-medium text-slate-800 dark:text-slate-200"
+            onChange={(e) => {
+              const nextQ = e.target.value as QualityPresetId;
+              setQualityPreset(nextQ);
+              setTierOverride(nextQ === 'itel_a70_eco' ? 'T1' : nextQ === 'hd_stylized' ? 'T2' : 'T3');
+            }}
+            className="h-9 sm:h-8 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2 text-[11px] font-medium text-slate-800 dark:text-slate-200"
           >
-            <option value="itel_a70_eco">Itel A70 Eco (30Hz)</option>
-            <option value="hd_stylized">HD Stylized</option>
-            <option value="ultra_pbr">Ultra PBR Desktop</option>
+            <option value="itel_a70_eco">Itel A70 Eco ({activeCompatTier} · 30Hz)</option>
+            <option value="hd_stylized">HD Stylized ({activeCompatTier})</option>
+            <option value="ultra_pbr">Ultra PBR Desktop ({activeCompatTier})</option>
           </select>
 
           <button
             type="button"
             data-testid="toggle-scene-editor"
-            onClick={() => setSceneEditorOpen((v) => !v)}
-            className={`inline-flex h-9 items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border px-3 text-xs font-medium ${
+            onClick={() => {
+              setSceneEditorOpen((v) => !v);
+              setPhotorealisticOpen(false);
+              setEngineInspectorOpen(false);
+            }}
+            className={`inline-flex h-9 sm:h-8 items-center gap-1 whitespace-nowrap shrink-0 rounded-lg border px-2.5 text-[11px] font-medium ${
               sceneEditorOpen
                 ? 'border-amber-500/60 bg-amber-500/15 text-amber-600 dark:text-amber-300'
                 : 'border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100'
@@ -2416,22 +2722,44 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
           <button
             type="button"
             data-testid="toggle-photorealistic-fx"
-            onClick={() => setPhotorealisticOpen((v) => !v)}
-            className={`inline-flex h-9 items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border px-3 text-xs font-medium ${
+            onClick={() => {
+              setPhotorealisticOpen((v) => !v);
+              setSceneEditorOpen(false);
+              setEngineInspectorOpen(false);
+            }}
+            className={`inline-flex h-9 sm:h-8 items-center gap-1 whitespace-nowrap shrink-0 rounded-lg border px-2.5 text-[11px] font-medium ${
               photorealisticOpen
                 ? 'border-amber-500/60 bg-amber-500/15 text-amber-600 dark:text-amber-300'
                 : 'border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100'
             }`}
           >
             <Sparkles className="h-3.5 w-3.5" />
-            Photorealistic FX
+            Post &amp; FX
+          </button>
+
+          <button
+            type="button"
+            data-testid="toggle-engine-inspector"
+            onClick={() => {
+              setEngineInspectorOpen((v) => !v);
+              setSceneEditorOpen(false);
+              setPhotorealisticOpen(false);
+            }}
+            className={`inline-flex h-9 sm:h-8 items-center gap-1 whitespace-nowrap shrink-0 rounded-lg border px-2.5 text-[11px] font-medium ${
+              engineInspectorOpen
+                ? 'border-amber-500/60 bg-amber-500/15 text-amber-600 dark:text-amber-300'
+                : 'border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100'
+            }`}
+          >
+            <Terminal className="h-3.5 w-3.5" />
+            3D Core &amp; QVM14
           </button>
 
           <button
             type="button"
             data-testid="toggle-profiler"
             onClick={() => setProfilerVisible((v) => !v)}
-            className={`inline-flex h-9 items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border px-3 text-xs font-medium ${
+            className={`inline-flex h-9 sm:h-8 items-center gap-1 whitespace-nowrap shrink-0 rounded-lg border px-2.5 text-[11px] font-medium ${
               profilerVisible
                 ? 'border-amber-500/60 bg-amber-500/15 text-amber-600 dark:text-amber-300'
                 : 'border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100'
@@ -2446,10 +2774,10 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
             onClick={() => {
               controlRef.current.captureQueued = true;
             }}
-            className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 text-xs font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700"
+            className="inline-flex h-9 sm:h-8 items-center gap-1 whitespace-nowrap shrink-0 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 text-[11px] font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700"
           >
             <Camera className="h-3.5 w-3.5" />
-            Photo Mode
+            Photo
           </button>
 
           <button
@@ -2459,26 +2787,159 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
               setContextLost(false);
               setFallback2DMode((v) => !v);
             }}
-            className={`inline-flex h-10 sm:h-9 items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border px-3 text-xs font-medium ${
+            className={`inline-flex h-9 sm:h-8 items-center gap-1 whitespace-nowrap shrink-0 rounded-lg border px-2.5 text-[11px] font-medium ${
               useCanvas2D
                 ? 'border-amber-500/60 bg-amber-500/15 text-amber-600 dark:text-amber-300'
                 : 'border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100'
             }`}
           >
-            {useCanvas2D ? '2D Fallback ON' : '2D Fallback'}
+            {useCanvas2D ? '2D ON' : '2D Mode'}
           </button>
 
           <button
             type="button"
             onClick={toggleMute}
             aria-label={muted ? 'Unmute Studio Audio' : 'Mute Studio Audio'}
-            className="inline-flex h-10 sm:h-9 items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 text-xs font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700"
+            className="inline-flex h-9 sm:h-8 items-center gap-1 whitespace-nowrap shrink-0 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 text-[11px] font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700"
           >
             {muted ? <VolumeX className="h-3.5 w-3.5 text-rose-500" /> : <Volume2 className="h-3.5 w-3.5 text-emerald-500" />}
             {muted ? 'Muted' : 'Audio'}
           </button>
         </div>
       </div>
+
+      {/* Collapsible 3D Core Hardware Tier, Hierarchy & QVM14 Bytecode Kernel Lab */}
+      {engineInspectorOpen && (
+        <div
+          data-testid="engine-inspector-drawer"
+          className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-4 space-y-3 text-xs"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="font-mono text-[11px] uppercase text-amber-600 dark:text-amber-400">
+                QVM14 Binary Kernel &amp; {activeCompatTier} Hardware Compatibility Inspector
+              </div>
+              <div className="font-mono text-[11px] text-slate-600 dark:text-slate-400">
+                GPU: {hwProbe.gpuRenderer} · Tier {activeCompatTier} · Thermal:{' '}
+                <span className="font-semibold text-emerald-600 dark:text-emerald-400">{qvmHud.thermalLabel}</span> · DPR{' '}
+                {qvmHud.effectiveDpr} · LOD{qvmHud.lodLevel} · {qvmHud.lastCycles} cycles · CRC {qvmHud.crc32Hex}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                aria-label="Hardware Compatibility Tier"
+                data-testid="compat-tier-select"
+                value={tierOverride}
+                onChange={(e) => {
+                  const val = e.target.value as CompatibilityTierId | 'auto';
+                  setTierOverride(val);
+                  const resolved = val === 'auto' ? hwProbe.profile.tier : val;
+                  setQualityPreset(
+                    resolved === 'T0' || resolved === 'T1'
+                      ? 'itel_a70_eco'
+                      : resolved === 'T2'
+                        ? 'hd_stylized'
+                        : 'ultra_pbr'
+                  );
+                }}
+                className="h-8 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2 text-xs text-slate-800 dark:text-slate-100"
+              >
+                <option value="auto">Auto Hardware ({hwProbe.profile.tier})</option>
+                <option value="T0">T0 Low-Entry / SoftwareGL</option>
+                <option value="T1">T1 Itel A70 Mobile (3GB)</option>
+                <option value="T2">T2 Mid GPU / HD Stylized</option>
+                <option value="T3">T3 Desktop Ultra PBR</option>
+              </select>
+
+              <select
+                aria-label="3D Viewport Shading Mode"
+                data-testid="viewport-shading-select"
+                value={renderViewMode}
+                onChange={(e) => {
+                  const nextMode = e.target.value as 'pbr' | 'wireframe' | 'clay';
+                  setRenderViewMode(nextMode);
+                  renderViewModeRef.current = nextMode;
+                  dirtyViewModeRef.current = true;
+                }}
+                className="h-8 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2 text-xs text-slate-800 dark:text-slate-100"
+              >
+                <option value="pbr">Shading: PBR Lit</option>
+                <option value="wireframe">Shading: Wireframe Mesh</option>
+                <option value="clay">Shading: Clay Roughness</option>
+              </select>
+
+              <select
+                aria-label="Transform Grid Snap"
+                value={gridSnapM}
+                onChange={(e) => setGridSnapM(Number(e.target.value))}
+                className="h-8 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2 text-xs text-slate-800 dark:text-slate-100"
+              >
+                <option value={0.25}>Snap: 0.25m</option>
+                <option value={0.5}>Snap: 0.50m</option>
+                <option value={1}>Snap: 1.00m</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
+            <div className="lg:col-span-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3 space-y-1.5">
+              <div className="flex items-center justify-between font-mono text-[11px] uppercase text-slate-500">
+                <span className="inline-flex items-center gap-1">
+                  <Box className="h-3.5 w-3.5 text-amber-500" />
+                  Scene Hierarchy (Grid {snapWorldCoordinate(runtimeConfig.pillarScale, gridSnapM).toFixed(2)}m snap)
+                </span>
+                <span>{hud.drawCalls} DC</span>
+              </div>
+              <div className="divide-y divide-slate-200 dark:divide-slate-800 max-h-40 overflow-y-auto">
+                {buildSceneHierarchyList(runtimeConfig, qvmHud.lodLevel).map((node) => (
+                  <div key={node.id} className="py-1.5 flex items-center justify-between gap-2 text-[11px]">
+                    <span className="font-medium text-slate-800 dark:text-slate-200 truncate">{node.label}</span>
+                    <span className="font-mono text-slate-500 shrink-0">
+                      {node.drawCalls} DC · {node.lodNote}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="lg:col-span-7 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-mono text-[11px] uppercase text-slate-500">
+                  Live Frame Governor Assembly (.qasm &rarr; QVM13 Binary)
+                </span>
+                <div className="flex items-center gap-2">
+                  <span className="font-mono text-[10px] text-emerald-600 dark:text-emerald-400">
+                    {qasmCompileStatus}
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="hot-reload-qvm-btn"
+                    onClick={() => {
+                      const res = qvmKernelRef.current.hotReloadAssembly(qasmKernelSource);
+                      if (res.ok) {
+                        setQasmCompileStatus(`Hot-Reloaded CRC ${res.crc32Hex}`);
+                      } else {
+                        setQasmCompileStatus(`Error: ${res.errors[0] || 'Invalid QASM'}`);
+                      }
+                    }}
+                    className="h-7 rounded-lg bg-amber-500 px-2.5 text-[11px] font-semibold text-slate-950 hover:bg-amber-400"
+                  >
+                    Compile &amp; Hot-Reload
+                  </button>
+                </div>
+              </div>
+              <textarea
+                aria-label="Live QVM14 Frame Kernel Assembly"
+                value={qasmKernelSource}
+                onChange={(e) => setQasmKernelSource(e.target.value)}
+                rows={4}
+                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-2 font-mono text-[11px] text-slate-800 dark:text-emerald-300"
+              />
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Collapsible 8-Layer Photorealistic Stack & Reference Game Preset Drawer (Above Canvas, Zero Occlusion) */}
       {photorealisticOpen && (
@@ -2970,10 +3431,19 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
                       const thresholdHalf = slot * 20 + 10;
                       const fillMode =
                         hud.hp >= thresholdFull ? 'full' : hud.hp >= thresholdHalf ? 'cracked' : 'empty';
+                      const socketShape = creativeDna?.ui.vitalityShape ?? 'pentagon';
+                      const socketPoints =
+                        socketShape === 'diamond'
+                          ? '8,1 15,8 8,15 1,8'
+                          : socketShape === 'hexagon'
+                            ? '8,1 14,4.5 14,11.5 8,15 2,11.5 2,4.5'
+                            : socketShape === 'chevron'
+                              ? '2,2 14,2 14,10 8,15 2,10'
+                              : '8,1 14,6 11,14 5,14 2,6';
                       return (
                         <svg key={slot} viewBox="0 0 16 16" className="h-3.5 w-3.5">
                           <polygon
-                            points="8,1 14,6 11,14 5,14 2,6"
+                            points={socketPoints}
                             fill={
                               fillMode === 'full'
                                 ? '#10b981'
@@ -3008,7 +3478,7 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
 
                 <span className="text-slate-600">·</span>
                 <div>
-                  <span className="text-slate-400">Shards </span>
+                  <span className="text-slate-400">{creativeDna?.gameplay.objectiveNoun.split(' ')[0] ?? 'Shards'} </span>
                   <span className="font-mono font-semibold tabular-nums text-amber-400">
                     {hud.shards}/{hud.totalShards}
                   </span>
@@ -3018,11 +3488,13 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
                   <span className="text-slate-400">Score </span>
                   <span className="font-mono font-semibold tabular-nums text-white">{hud.score}</span>
                 </div>
-                <span className="text-slate-600">·</span>
-                <span className="font-mono tabular-nums text-sky-400">
+                <span className="hidden sm:inline text-slate-600">·</span>
+                <span className="hidden sm:inline font-mono tabular-nums text-sky-400">
                   {hud.gateUnlocked
-                    ? 'GATE OPEN -> NORTH'
-                    : `${brief.genre.toUpperCase()} · ${hud.totalShards} CORES`}
+                    ? 'GATE OPEN → NORTH'
+                    : creativeDna
+                      ? `${creativeDna.character.heroName} · ${creativeDna.gameplay.activeMutatorLabel.toUpperCase()}`
+                      : `${brief.genre.toUpperCase()} · ${hud.totalShards} CORES`}
                 </span>
               </div>
 
@@ -3138,7 +3610,7 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
 
         {/* Title Overlay */}
         {hud.status === 'title' && (
-          <div className="absolute inset-0 flex items-center justify-center bg-slate-950/80 p-6">
+          <div className="absolute inset-0 flex items-center justify-center overflow-y-auto bg-slate-950/80 p-4 sm:p-6">
             {!heroBgFailed && (
               <img
                 src="/src/assets/images/studio_hero_backdrop_1795556965227.jpg"
@@ -3148,28 +3620,28 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
                 className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-25"
               />
             )}
-            <div className="relative z-10 max-w-lg text-center space-y-5">
+            <div className="relative z-10 max-w-lg text-center space-y-3 sm:space-y-5 my-auto">
               <svg
                 viewBox="0 0 64 64"
-                className="mx-auto h-14 w-14"
+                className="mx-auto h-10 w-10 sm:h-14 sm:w-14"
                 style={{ color: runtimeConfig.accentHex }}
                 fill="none"
               >
                 <polygon points="32,6 56,22 48,54 16,54 8,22" stroke="currentColor" strokeWidth="3" />
                 <polygon points="32,16 44,32 32,48 20,32" fill="currentColor" opacity="0.9" />
               </svg>
-              <div className="space-y-2">
+              <div className="space-y-1.5 sm:space-y-2">
                 <p
-                  className="font-mono text-xs uppercase tracking-[0.22em]"
+                  className="font-mono text-[11px] sm:text-xs uppercase tracking-[0.18em] sm:tracking-[0.22em]"
                   style={{ color: runtimeConfig.accentHex }}
                 >
                   {brief.genre} · {runtimeConfig.projectionMode.replace('_', ' ').toUpperCase()} · Qolbu Engine v13.0
                 </p>
-                <h3 className="font-display text-3xl sm:text-4xl font-bold text-white tracking-tight">
+                <h3 className="font-display text-2xl sm:text-4xl font-bold text-white tracking-tight">
                   {brief.title}
                 </h3>
-                <p className="text-sm text-slate-300">
-                  {brief.coreLoop} ({runtimeConfig.shardCount} objective nodes · {runtimeConfig.audioTempoBpm} BPM · {runtimeConfig.variationTag ?? 'Adaptive Variant'})
+                <p className="text-xs sm:text-sm text-slate-300 line-clamp-3 sm:line-clamp-none">
+                  {brief.coreLoop.replace(/->/g, '→')} ({runtimeConfig.shardCount} objective nodes · {runtimeConfig.audioTempoBpm} BPM · {runtimeConfig.variationTag ?? 'Adaptive Variant'})
                 </p>
               </div>
               <div className="flex flex-wrap items-center justify-center gap-3">
@@ -3184,7 +3656,7 @@ export const ThreeSandboxViewport: React.FC<ThreeSandboxViewportProps> = ({
                   Launch {brief.genre}
                 </button>
               </div>
-              <p className="text-xs text-slate-400">
+              <p className="text-[11px] sm:text-xs text-slate-400">
                 Press Enter/Space to Start · WASD Move · Shift Dash Parry · Mechanics: {runtimeConfig.mechanicsTags.slice(0, 2).join(', ')}
               </p>
             </div>

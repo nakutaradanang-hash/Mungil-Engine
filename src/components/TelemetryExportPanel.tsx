@@ -24,6 +24,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { auditBinarySizeOptimization, packGameBinaryBundle } from '../engine/assetAtlas';
+import { scanDeprecatedEngineCode } from '../engine/buildAuditor';
 import { downloadBinaryFile, downloadTextFile, sanitizeSlug } from '../engine/ioUtils';
 import { exportBuildAnalysisPdf } from '../engine/pdfExport';
 import { QOLBU_CONSTANTS, runQolbu8StageAudit } from '../engine/qolbuCore';
@@ -40,6 +41,7 @@ import type {
   BuildRecordItem,
   CiCdPipelineRunReport,
   CiCdTargetPlatform,
+  CrashLogEntry,
   LiveTelemetrySnapshot,
   PreBuildAssetInput,
   ServerHealthStatus,
@@ -53,6 +55,9 @@ interface TelemetryExportPanelProps {
   serverHealth?: ServerHealthStatus | null;
   automationTests?: AutomatedTestCaseResult[];
   importedAssets?: PreBuildAssetInput[];
+  crashLogs?: CrashLogEntry[];
+  onClearCrashLogs?: () => void;
+  onSimulateRuntimeCrash?: () => void;
   onAutoFixAssets?: () => PreBuildAssetInput[] | void;
   onCiCdComplete?: (report: CiCdPipelineRunReport) => void;
   onSimulateBuild: (outcome: 'passed' | 'failed') => void;
@@ -82,6 +87,9 @@ export const TelemetryExportPanel: React.FC<TelemetryExportPanelProps> = ({
   serverHealth,
   automationTests,
   importedAssets,
+  crashLogs = [],
+  onClearCrashLogs,
+  onSimulateRuntimeCrash,
   onAutoFixAssets,
   onCiCdComplete,
   onSimulateBuild,
@@ -99,11 +107,25 @@ export const TelemetryExportPanel: React.FC<TelemetryExportPanelProps> = ({
   const [simulatedMeshOffsetMb, setSimulatedMeshOffsetMb] = useState(0);
   const [ciTargetMode, setCiTargetMode] = useState<CiCdTargetPlatform>('all');
   const [ciReport, setCiReport] = useState<CiCdPipelineRunReport | null>(null);
+  const [crashFilter, setCrashFilter] = useState<'all' | 'build_failure' | 'runtime_error'>('all');
 
   const apkPack = useMemo(() => generateAndroidItelA70BuildPack(project.brief), [project.brief]);
   const exePack = useMemo(
     () => generateDesktopExeBuildPack(project.brief, project.runtimeConfig),
     [project.brief, project.runtimeConfig]
+  );
+  const deprecatedGate = useMemo(
+    () =>
+      scanDeprecatedEngineCode([
+        { file: 'MainActivity.kt', content: apkPack.mainActivityKt },
+        { file: 'build.gradle.kts', content: apkPack.buildGradleKts },
+        { file: 'qolbu_desktop_main.cpp', content: exePack.desktopMainCpp },
+        {
+          file: 'stateMachine.ts',
+          content: project.stateMachine.nodes.map((n) => `${n.scriptHook}\n${n.onEnter}\n${n.onUpdate}`).join('\n'),
+        },
+      ]),
+    [apkPack, exePack, project.stateMachine]
   );
   const qbinPack = useMemo(() => packGameBinaryBundle(project), [project]);
   const binaryOpt = useMemo(
@@ -533,6 +555,16 @@ export const TelemetryExportPanel: React.FC<TelemetryExportPanelProps> = ({
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <span
+              data-testid="deprecated-gate-badge"
+              className={`rounded-lg border px-2.5 py-1 font-mono text-[11px] font-semibold ${
+                deprecatedGate.clean
+                  ? 'border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-300'
+                  : 'border-rose-500/50 bg-rose-500/15 text-rose-500'
+              }`}
+            >
+              Deprecated API Gate: {deprecatedGate.errorCount} Errors ({deprecatedGate.scannedFiles} Targets)
+            </span>
             <span className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1 font-mono text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
               {(ciReport?.taskQueueReport?.compileUnlocked ?? project.taskQueueReport?.compileUnlocked ?? true)
                 ? 'QA TASK QUEUE: UNLOCKED'
@@ -1163,6 +1195,111 @@ export const TelemetryExportPanel: React.FC<TelemetryExportPanelProps> = ({
             </button>
           </div>
         </div>
+      </div>
+
+      {/* Crash-Handling & Instant Build Failure Dashboard */}
+      <div
+        data-testid="crash-log-dashboard"
+        className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-5 space-y-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <p className="font-mono text-xs uppercase text-amber-600 dark:text-amber-400">
+              Global Error Boundary · Server Crash Telemetry · Instant Failure Alerts
+            </p>
+            <h3 className="font-display text-base font-semibold text-slate-900 dark:text-white">
+              Crash &amp; Build-Failure Log Dashboard ({crashLogs.length})
+            </h3>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {(['all', 'build_failure', 'runtime_error'] as const).map((f) => (
+              <button
+                key={f}
+                type="button"
+                onClick={() => setCrashFilter(f)}
+                className={`h-8 rounded-lg px-2.5 text-xs font-semibold whitespace-nowrap shrink-0 ${
+                  crashFilter === f
+                    ? 'bg-amber-500 text-slate-950'
+                    : 'border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                }`}
+              >
+                {f === 'all' ? 'All Logs' : f === 'build_failure' ? 'Build Failures' : 'Runtime Crashes'}
+              </button>
+            ))}
+            {onSimulateRuntimeCrash && (
+              <button
+                type="button"
+                data-testid="simulate-crash-btn"
+                onClick={onSimulateRuntimeCrash}
+                className="inline-flex h-8 items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-500/20"
+              >
+                <AlertOctagon className="h-3.5 w-3.5" />
+                Test Crash Capture
+              </button>
+            )}
+            {onClearCrashLogs && crashLogs.length > 0 && (
+              <button
+                type="button"
+                data-testid="clear-crashes-btn"
+                onClick={onClearCrashLogs}
+                className="inline-flex h-8 items-center gap-1 whitespace-nowrap shrink-0 rounded-lg border border-slate-300 dark:border-slate-700 px-2.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-amber-500"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Clear
+              </button>
+            )}
+          </div>
+        </div>
+
+        {crashLogs.length === 0 ? (
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-4 text-xs text-slate-600 dark:text-slate-400">
+            Zero runtime crashes or build failures recorded. Global unhandled errors, StudioErrorBoundary captures, and CI/CD gate failures automatically stream here and push instant alerts.
+          </div>
+        ) : (
+          <div className="space-y-2 max-h-72 overflow-y-auto">
+            {crashLogs
+              .filter((c) => {
+                if (crashFilter === 'all') return true;
+                if (crashFilter === 'build_failure') return c.source === 'build_failure' || c.source === 'cicd_gate';
+                return c.source === 'runtime_error' || c.source === 'unhandled_rejection' || c.source === 'error_boundary';
+              })
+              .map((c) => (
+                <div
+                  key={c.id}
+                  data-testid={`crash-entry-${c.source}`}
+                  className="rounded-xl border border-rose-500/35 bg-rose-500/5 p-3 text-xs space-y-1.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px]">
+                    <span className="font-bold text-rose-600 dark:text-rose-400 uppercase">
+                      [{c.severity}] {c.source} · {c.versionTag}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      {onCreateTicketFromError && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onCreateTicketFromError(`Crash (${c.source}): ${c.message.slice(0, 72)}`, c.stack || c.context)
+                          }
+                          className="inline-flex items-center gap-1 rounded bg-slate-900 dark:bg-slate-800 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-slate-700"
+                        >
+                          <Ticket className="h-3 w-3" />
+                          Ticket
+                        </button>
+                      )}
+                      <span className="text-slate-500 tabular-nums">{c.timestamp.slice(11, 19)} UTC</span>
+                    </div>
+                  </div>
+                  <div className="font-medium text-slate-900 dark:text-white">{c.message}</div>
+                  {c.stack && (
+                    <pre className="overflow-x-auto font-mono text-[10px] text-slate-500 dark:text-slate-400 whitespace-pre-wrap">
+                      {c.stack.slice(0, 320)}
+                    </pre>
+                  )}
+                </div>
+              ))}
+          </div>
+        )}
       </div>
     </div>
   );

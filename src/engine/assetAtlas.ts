@@ -61,28 +61,64 @@ export function compressBinaryRle(input: Uint8Array): Uint8Array {
   return new Uint8Array(out);
 }
 
-export function decompressBinaryRle(compressed: Uint8Array, expectedSize?: number): Uint8Array {
-  const out: number[] = [];
-  let i = 0;
+export const MAX_RLE_DECOMPRESS_BYTES = 16 * 1024 * 1024;
 
+export function decompressBinaryRle(compressed: Uint8Array, expectedSize?: number): Uint8Array {
+  const maxAllowed =
+    typeof expectedSize === 'number' && Number.isFinite(expectedSize) && expectedSize >= 0
+      ? Math.min(MAX_RLE_DECOMPRESS_BYTES, Math.floor(expectedSize))
+      : MAX_RLE_DECOMPRESS_BYTES;
+
+  // Pass 1: validate compressed RLE frame structure & measure exact output length without allocating
+  let scan = 0;
+  let totalDecoded = 0;
+  while (scan < compressed.length) {
+    const ctrl = compressed[scan++];
+    if ((ctrl & 0x80) !== 0) {
+      if (scan >= compressed.length) {
+        throw new Error('QBIN RLE truncated run-length value byte');
+      }
+      const runLen = (ctrl & 0x7f) + 1;
+      scan += 1;
+      totalDecoded += runLen;
+    } else {
+      const litLen = ctrl + 1;
+      if (scan + litLen > compressed.length) {
+        throw new Error('QBIN RLE truncated literal payload');
+      }
+      scan += litLen;
+      totalDecoded += litLen;
+    }
+    if (totalDecoded > maxAllowed) {
+      throw new Error(`QBIN RLE expansion exceeds budget (${totalDecoded} > ${maxAllowed})`);
+    }
+  }
+
+  if (typeof expectedSize === 'number' && totalDecoded !== expectedSize) {
+    throw new Error(`QBIN RLE size mismatch: expected ${expectedSize}, got ${totalDecoded}`);
+  }
+
+  // Pass 2: single exact-size Uint8Array fill
+  const out = new Uint8Array(totalDecoded);
+  let i = 0;
+  let writeIdx = 0;
   while (i < compressed.length) {
     const ctrl = compressed[i++];
     if ((ctrl & 0x80) !== 0) {
       const runLen = (ctrl & 0x7f) + 1;
-      const val = compressed[i++] ?? 0;
-      for (let r = 0; r < runLen; r++) out.push(val);
+      const val = compressed[i++];
+      for (let r = 0; r < runLen; r++) {
+        out[writeIdx++] = val;
+      }
     } else {
       const litLen = ctrl + 1;
-      for (let l = 0; l < litLen && i < compressed.length; l++) {
-        out.push(compressed[i++]);
+      for (let l = 0; l < litLen; l++) {
+        out[writeIdx++] = compressed[i++];
       }
     }
   }
 
-  if (typeof expectedSize === 'number' && out.length !== expectedSize) {
-    throw new Error(`QBIN RLE size mismatch: expected ${expectedSize}, got ${out.length}`);
-  }
-  return new Uint8Array(out);
+  return out;
 }
 
 export function createStudioTextureAtlasSpec(
@@ -260,8 +296,17 @@ export function verifyQbinBundle(bundle: Uint8Array): {
   const storedSize = view.getUint32(20, true);
   const expectedCrc = view.getUint32(24, true);
 
+  if (28 + storedSize > bundle.byteLength) {
+    return { valid: false, version, crc32Match: false, manifestJson: '' };
+  }
+
   const payload = bundle.subarray(28, 28 + storedSize);
-  const restored = (flags & 1) !== 0 ? decompressBinaryRle(payload, uncompressedSize) : payload;
+  let restored: Uint8Array;
+  try {
+    restored = (flags & 1) !== 0 ? decompressBinaryRle(payload, uncompressedSize) : payload;
+  } catch {
+    return { valid: false, version, crc32Match: false, manifestJson: '' };
+  }
   const actualCrc = computeCrc32(restored);
   const crc32Match = actualCrc === expectedCrc;
   const manifestJson = new TextDecoder().decode(restored);

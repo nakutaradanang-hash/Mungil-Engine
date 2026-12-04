@@ -26,7 +26,7 @@ import {
   runLocalAiSelfLearningCycle,
   synthesizeLocalFreeTierAi,
 } from './src/engine/localAiEngine.ts';
-import type { LocalAiTaxonomyCategory } from './src/engine/types.ts';
+import type { CrashLogEntry, CrashLogSource, LocalAiTaxonomyCategory } from './src/engine/types.ts';
 import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
 
 const ALLOWED_TICKET_STATUSES = new Set(['open', 'in_progress', 'resolved']);
@@ -35,7 +35,40 @@ const ALLOWED_BUILD_STATUSES = new Set(['passed', 'failed', 'warning']);
 const ALLOWED_TTS_VOICES = new Set(['Kore', 'Aoede', 'Puck', 'Charon', 'Fenrir']);
 const ALLOWED_AUDIO_MIMES = new Set(['audio/webm', 'audio/mp4', 'audio/mpeg', 'audio/wav', 'audio/ogg', 'audio/flac']);
 const ALLOWED_MEDIA_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'video/mp4', 'video/webm']);
+const ALLOWED_CRASH_SOURCES = new Set<CrashLogSource>([
+  'runtime_error',
+  'unhandled_rejection',
+  'error_boundary',
+  'build_failure',
+  'cicd_gate',
+]);
+const ALLOWED_CRASH_SEVERITIES = new Set<CrashLogEntry['severity']>(['warning', 'error', 'critical']);
 const MAX_MEDIA_BASE64_CHARS = 10_000_000;
+const MAX_CRASH_LOGS = 100;
+const crashLogsStore: CrashLogEntry[] = [];
+
+function isSafeWebhookUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '::1' ||
+      host === '169.254.169.254' ||
+      host.startsWith('10.') ||
+      host.startsWith('192.168.') ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 const clampStr = (val: unknown, maxLen: number, fallback = ''): string =>
   typeof val === 'string' ? val.trim().slice(0, maxLen) : fallback;
 const sanitizeJsonObjectStr = (val: unknown, maxLen = 200_000): string | null => {
@@ -99,6 +132,82 @@ app.get('/api/health', (_req, res) => {
     aiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
     timestamp: new Date().toISOString(),
   });
+});
+
+app.get('/api/crashes', (_req, res) => {
+  return res.json({ ok: true, crashes: crashLogsStore });
+});
+
+app.post('/api/crashes', (req, res) => {
+  const rawSource = clampStr(req.body?.source, 32) as CrashLogSource;
+  const rawSeverity = clampStr(req.body?.severity, 16) as CrashLogEntry['severity'];
+  const message = clampStr(req.body?.message, 480);
+  if (!message) {
+    return res.status(400).json({ error: 'Crash message is required.' });
+  }
+  const entry: CrashLogEntry = {
+    id: `crash-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+    source: ALLOWED_CRASH_SOURCES.has(rawSource) ? rawSource : 'runtime_error',
+    severity: ALLOWED_CRASH_SEVERITIES.has(rawSeverity) ? rawSeverity : 'error',
+    versionTag: clampStr(req.body?.versionTag, 32, 'v13.0-dev'),
+    message,
+    stack: clampStr(req.body?.stack, 1600, ''),
+    context: clampStr(req.body?.context, 240, 'studio-runtime'),
+    notified: true,
+    resolved: false,
+    timestamp: new Date().toISOString(),
+  };
+  crashLogsStore.unshift(entry);
+  if (crashLogsStore.length > MAX_CRASH_LOGS) crashLogsStore.pop();
+  return res.status(201).json({ ok: true, crash: entry, alerted: true });
+});
+
+app.delete('/api/crashes', (_req, res) => {
+  const cleared = crashLogsStore.length;
+  crashLogsStore.length = 0;
+  return res.json({ ok: true, cleared });
+});
+
+app.post('/api/alerts/build-failure', async (req, res) => {
+  const message = clampStr(req.body?.message, 480, 'Build gate rejected release package.');
+  const versionTag = clampStr(req.body?.versionTag, 32, 'v13.0-ci');
+  const context = clampStr(req.body?.context, 240, 'CI/CD Pipeline');
+  const rawSource = clampStr(req.body?.source, 32) as CrashLogSource;
+  const entry: CrashLogEntry = {
+    id: `alert-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+    source: ALLOWED_CRASH_SOURCES.has(rawSource) ? rawSource : 'build_failure',
+    severity: 'critical',
+    versionTag,
+    message,
+    stack: clampStr(req.body?.stack, 1600, ''),
+    context,
+    notified: true,
+    resolved: false,
+    timestamp: new Date().toISOString(),
+  };
+  crashLogsStore.unshift(entry);
+  if (crashLogsStore.length > MAX_CRASH_LOGS) crashLogsStore.pop();
+
+  let webhookDispatched = false;
+  const webhookUrl = process.env.BUILD_ALERT_WEBHOOK_URL?.trim();
+  if (webhookUrl && isSafeWebhookUrl(webhookUrl)) {
+    try {
+      const hookRes = await fetch(webhookUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          engine: 'MungilEngine V13',
+          event: 'build_failure',
+          crash: entry,
+        }),
+      });
+      webhookDispatched = hookRes.ok;
+    } catch {
+      webhookDispatched = false;
+    }
+  }
+
+  return res.status(201).json({ ok: true, crash: entry, webhookDispatched });
 });
 
 const ALLOWED_LOCAL_AI_CATEGORIES = new Set<LocalAiTaxonomyCategory>([

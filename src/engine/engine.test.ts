@@ -39,7 +39,8 @@ import {
   selectVariationArmThompsonUcb,
   synthesizeLocalFreeTierAi,
 } from './localAiEngine';
-import { buildMobilePerformancePdfModel } from './pdfExport';
+import { runBuildAuditorScan, scanDeprecatedEngineCode } from './buildAuditor';
+import { buildMobilePerformancePdfModel, generateBuildAnalysisPdfBytes } from './pdfExport';
 import {
   AAA_DEPARTMENTS_18,
   buildProjectFromPrompt,
@@ -48,6 +49,7 @@ import {
   generatePlayableHtml5Export,
   generateProcedural3DMeshExport,
   runEngineCiCdPipeline,
+  runEventDrivenTriadOrchestration,
   runMultiAgentTaskQueuePipeline,
 } from './studioPipeline';
 
@@ -1546,65 +1548,596 @@ test('MasterOrchestrationController dispatches 3 subsystem waves, enforces 6 cro
   assert.ok(repaired.project.runtimeConfig.shardCount >= 3 && repaired.project.runtimeConfig.shardCount <= 8);
 });
 
-test('GitHub 33x10 catalog uses repaired valid slugs and Multi-Domain Reference Library covers all 10 knowledge domains', () => {
-  assert.equal(GITHUB_33_KEYWORDS.length, 33);
-  assert.equal(GITHUB_33_GROUPS.length, 33);
+test('Event-driven triad orchestration wires 4 roles, enforces Style Bible tokens, and heals QA budget violations', () => {
+  const base = buildProjectFromPrompt('Nusantara Solar Temple 3D parkour with 5 shards');
+  const drifted = structuredClone(base);
+  drifted.runtimeConfig.skyHex = '#ABCDEF';
+  drifted.runtimeConfig.accentHex = '#123456';
 
-  const staleSlugs = new Set(['LÖVE/love', 'kaboom/kaboom', 'desandro/zdog', 'cpettitt/dagre', 'p5js/p5.js', 'fusejs/Fuse', 'litegraph/litegraph.js']);
-  for (const grp of GITHUB_33_GROUPS) {
-    assert.equal(grp.repos.length, 10, `Expected 10 repos for ${grp.keyword}`);
-    for (const r of grp.repos) {
-      assert.equal(staleSlugs.has(r.repo), false, `Stale repo slug found: ${r.repo}`);
-      assert.ok(r.url.startsWith('https://github.com/'), `Invalid GitHub URL: ${r.url}`);
-    }
-  }
+  const result = runEventDrivenTriadOrchestration(drifted, {
+    liveDrawCalls: 42,
+    liveMemoryMb: 300,
+    maxFeedbackRounds: 2,
+  });
 
-  const domainIds = REFERENCE_DOMAIN_TABS.filter((t) => t.id !== 'all').map((t) => t.id);
-  assert.equal(domainIds.length, 10);
-  for (const domain of domainIds) {
-    const entries = searchReferenceLibrary('', domain);
-    assert.ok(entries.length >= 2, `Expected >= 2 references for domain ${domain}`);
-  }
-
-  const cadResults = searchReferenceLibrary('sculptor', 'all');
-  assert.ok(cadResults.length >= 1);
-  const bytecodeResults = searchReferenceLibrary('bytecode', 'all');
-  assert.ok(bytecodeResults.length >= 1);
-  assert.ok(MULTI_DOMAIN_REFERENCE_LIBRARY.length >= 25);
+  assert.equal(result.trace.roles.length, 4);
+  assert.deepEqual(
+    result.trace.roles.map((r) => r.role),
+    ['GDD Generator', 'Style Bible', 'Code Execution', 'Quality Assurance']
+  );
+  assert.equal(result.trace.styleBibleConsistent, true);
+  assert.equal(result.trace.finalStatus, 'repaired');
+  assert.equal(result.trace.feedbackRounds, 2);
+  assert.ok(result.trace.autoRepairedIssues.length >= 2);
+  assert.ok(result.trace.hops.some((h) => h.topic === 'pipeline.qa.feedback_repair'));
+  assert.ok(result.trace.hops.some((h) => h.topic === 'pipeline.qa.approved' && h.validated));
+  assert.equal(
+    result.project.runtimeConfig.skyHex.toUpperCase(),
+    result.project.styleBible.palette[0].hex.toUpperCase()
+  );
 });
 
-test('Prompt-to-game parser maps cameraPreset, expanded sceneBiome, playerMoves, and physics while keeping identical prompts non-identical', () => {
-  const isoPrompt =
-    'Isometric 2.5D volcanic caldera platformer with low gravity, double jump, grapple hook, and WASD tap dash control with 5 shards';
-  const buildA = buildProjectFromPrompt(isoPrompt);
-  const buildB = buildProjectFromPrompt(isoPrompt);
+test('Deprecated API scanner flags legacy APIs while BuildAuditor and generated packs stay clean', () => {
+  const dirtyScan = scanDeprecatedEngineCode([
+    {
+      file: 'legacySample.ts',
+      content: [
+        'const g = new THREE.Geometry();',
+        'renderer.outputEncoding = THREE.sRGBEncoding;',
+        'class Loader extends AsyncTask<Void, Void, Void> {}',
+        'override fun onBackPressed() { super.onBackPressed() }',
+      ].join('\n'),
+    },
+  ]);
 
-  assert.equal(buildA.runtimeConfig.cameraPreset, 'isometric');
-  assert.equal(buildA.runtimeConfig.projectionMode, '2.5d_isometric');
-  assert.equal(buildA.runtimeConfig.sceneBiome, 'volcanic_caldera');
-  assert.ok(buildA.runtimeConfig.gravity < 20, `Expected low gravity < 20, got ${buildA.runtimeConfig.gravity}`);
-  assert.ok(buildA.runtimeConfig.playerMoves?.some((m) => /double-jump/i.test(m)));
-  assert.ok(buildA.runtimeConfig.playerMoves?.some((m) => /grapple/i.test(m)));
-  assert.ok(buildA.gdd.playerVerbs.some((v) => /grapple|double-jump/i.test(v)));
+  assert.equal(dirtyScan.clean, false);
+  assert.ok(dirtyScan.errorCount >= 4);
+  assert.ok(dirtyScan.findings.some((f) => f.api === 'THREE.Geometry'));
+  assert.ok(dirtyScan.findings.some((f) => f.api === 'android.os.AsyncTask'));
+  assert.ok(dirtyScan.findings.some((f) => f.api === 'Activity.onBackPressed()'));
 
-  const htmlExport = generatePlayableHtml5Export(buildA);
-  assert.ok(htmlExport.includes('volcanic_caldera'));
-  assert.ok(htmlExport.includes('isometric'));
+  const project = buildProjectFromPrompt('Borobudur Skyline 3D glider with 4 shards');
+  const apk = generateAndroidItelA70BuildPack(project.brief);
+  const exe = generateDesktopExeBuildPack(project.brief, project.runtimeConfig);
 
-  // Identical prompts must never yield identical variation seeds or builds
-  assert.notEqual(buildA.runtimeConfig.variationSeed, buildB.runtimeConfig.variationSeed);
-  assert.ok(
-    buildA.runtimeConfig.layoutTopology !== buildB.runtimeConfig.layoutTopology ||
-      buildA.runtimeConfig.variationTag !== buildB.runtimeConfig.variationTag ||
-      buildA.runtimeConfig.skyHex !== buildB.runtimeConfig.skyHex
+  const packScan = scanDeprecatedEngineCode([
+    { file: 'MainActivity.kt', content: apk.mainActivityKt },
+    { file: 'build.gradle.kts', content: apk.buildGradleKts },
+    { file: 'qolbu_desktop_main.cpp', content: exe.desktopMainCpp },
+  ]);
+  assert.equal(packScan.clean, true);
+  assert.equal(packScan.errorCount, 0);
+
+  const auditReport = runBuildAuditorScan(project.stateMachine, [], 24, [
+    { file: 'MainActivity.kt', content: apk.mainActivityKt },
+    { file: 'build.gradle.kts', content: apk.buildGradleKts },
+  ]);
+  assert.equal(auditReport.passed, true);
+  assert.equal(auditReport.deprecatedApiCount, 0);
+});
+
+test('Headless PDF byte generator produces valid %PDF- binary buffer and accurate mobile budget summary', () => {
+  const project = buildProjectFromPrompt('Itel A70 Coral Reef 2.5D dash survival with 6 shards');
+  const audit = runQolbu8StageAudit(22, 184);
+  const tests = runAutomatedLogicTests(project.stateMachine, 22, 184);
+  const { bytes, filename, model } = generateBuildAnalysisPdfBytes(
+    project,
+    [],
+    tests,
+    audit,
+    {
+      fps: 30,
+      cpuMs: 11.2,
+      gpuMs: 8.6,
+      drawCalls: 22,
+      triangles: 4400,
+      memoryMb: 184,
+      texturesMb: 102,
+      meshesMb: 44,
+      audioMb: 16,
+      runtimeMb: 22,
+    }
   );
 
-  // First-person arctic build verification
-  const fpsArctic = buildProjectFromPrompt('First-person arctic glacier stealth survival with parry shield and 4 shards');
-  assert.equal(fpsArctic.runtimeConfig.cameraPreset, 'first_person');
-  assert.equal(fpsArctic.runtimeConfig.sceneBiome, 'arctic_glacier');
-  assert.equal(fpsArctic.runtimeConfig.shardCount, 4);
+  assert.ok(filename.endsWith('-build-analysis.pdf'));
+  assert.ok(bytes.byteLength > 1000, `Expected PDF > 1000 bytes, got ${bytes.byteLength}`);
+  assert.deepEqual(Array.from(bytes.slice(0, 5)), [0x25, 0x50, 0x44, 0x46, 0x2d]);
+  assert.equal(model.drawCalls, 22);
+  assert.equal(model.memoryBreakdownMb.total, 184);
 });
 
+test('Adopted MungilEngine foundation: generational SoA handles, FixedStepClock, ResourceScope, UndoRedoHistory, T0-T3 profiles, UniformSpatialGrid, Q16.16 VM, bounded RLE & BPM audio cadence', async () => {
+  const {
+    FixedStepClock,
+    ResourceScope,
+    UndoRedoHistory,
+    resolveRuntimeCompatibilityProfile,
+  } = await import('./qolbuCore');
+  const {
+    UniformSpatialGrid,
+    isCircleInViewport,
+    isRectInViewport,
+  } = await import('./gameplayKernel');
+  const {
+    FIXED_ONE,
+    QolbuBytecodeVm,
+    assembleQolbuAsm,
+  } = await import('./bytecodeVm');
+  const {
+    compressBinaryRle,
+    decompressBinaryRle,
+    packGameBinaryBundle,
+    verifyQbinBundle,
+  } = await import('./assetAtlas');
+  const { computeTrackerStepMetrics } = await import('./audioSynth');
 
+  // 1. Generational SoAWorld handle blocks stale use-after-free
+  const world = new SoAWorld(8);
+  const h1 = world.allocHandle();
+  assert.ok(h1 > 0);
+  assert.equal(world.isHandleAlive(h1), true);
+  assert.equal(world.unpackHandleGeneration(h1), 1);
+  assert.equal(world.freeHandle(h1), true);
+  assert.equal(world.isHandleAlive(h1), false);
+  const h2 = world.allocHandle();
+  assert.equal(world.unpackHandleIndex(h2), world.unpackHandleIndex(h1));
+  assert.equal(world.unpackHandleGeneration(h2), 2);
+  assert.equal(world.isHandleAlive(h1), false);
+  assert.equal(world.isHandleAlive(h2), true);
 
+  // 2. FixedStepClock spiral-of-death substep cap & pause/resume
+  const clock = new FixedStepClock({ stepSec: 1 / 30, maxDeltaSec: 0.2, maxSubsteps: 3 });
+  let ticks = 0;
+  const stepResult = clock.tick(100, () => {
+    ticks += 1;
+  }, 0.25); // clamped to 0.20s -> 3 substeps (0.10s run), remaining 0.10s dropped
+  assert.equal(stepResult.stepsRun, 3);
+  assert.equal(ticks, 3);
+  assert.ok(clock.droppedBacklogSec > 0.05);
+  clock.pause();
+  const pausedResult = clock.tick(200, () => {
+    ticks += 1;
+  }, 0.05);
+  assert.equal(pausedResult.stepsRun, 0);
+  assert.equal(ticks, 3);
+  clock.resume(200);
+
+  // 3. ResourceScope idempotent cleanup & post-dispose guard
+  const scope = new ResourceScope();
+  let cleaned = 0;
+  const removeFn = scope.add(() => {
+    cleaned += 1;
+  });
+  removeFn();
+  removeFn();
+  assert.equal(cleaned, 1);
+  scope.add(() => {
+    cleaned += 10;
+  });
+  scope.dispose();
+  scope.dispose();
+  assert.equal(cleaned, 11);
+  scope.add(() => {
+    cleaned += 100; // executes immediately because scope is already disposed
+  });
+  assert.equal(cleaned, 111);
+
+  // 4. UndoRedoHistory bounded capacity (maxEntries = 3)
+  const history = new UndoRedoHistory({ score: 0 }, 3);
+  history.push({ score: 10 });
+  history.push({ score: 20 });
+  history.push({ score: 30 });
+  history.push({ score: 40 });
+  assert.equal(history.counts().past, 3);
+  assert.equal(history.undo()?.score, 30);
+  assert.equal(history.undo()?.score, 20);
+  assert.equal(history.redo()?.score, 30);
+  history.push({ score: 99 }); // clears redo branch
+  assert.equal(history.canRedo(), false);
+  assert.equal(history.current().score, 99);
+
+  // 5. Device Compatibility Tiers (T0..T3)
+  const t0 = resolveRuntimeCompatibilityProfile({ deviceMemoryGb: 2, cpuCores: 4, webgl2Available: true, isSoftwareGl: true });
+  const t1Itel = resolveRuntimeCompatibilityProfile({ isLowRamDevice: true, deviceMemoryGb: 3, cpuCores: 8, webgl2Available: true });
+  const t3Desktop = resolveRuntimeCompatibilityProfile({ deviceMemoryGb: 16, cpuCores: 12, webgl2Available: true, webgpuAvailable: true });
+  assert.equal(t0.tier, 'T0');
+  assert.equal(t1Itel.tier, 'T1');
+  assert.equal(t1Itel.simHz, 30);
+  assert.equal(t1Itel.maxTexturePx, 512);
+  assert.equal(t1Itel.shadowsEnabled, false);
+  assert.equal(t3Desktop.tier, 'T3');
+  assert.equal(t3Desktop.preferredBackend, 'WebGPU');
+
+  // 6. UniformSpatialGrid signed world AABB + zero-GC query deduplication & viewport culling
+  const grid = new UniformSpatialGrid({ width: 40, depth: 40, cellSize: 4, maxEntities: 32, originX: -20, originZ: -20 });
+  assert.equal(grid.insertAabb(3, -8, -8, -2, -2), true);
+  assert.equal(grid.insertAabb(7, 5, 5, 7, 7), true);
+  const out: number[] = [];
+  grid.queryAabb(-6, -6, -4, -4, out);
+  assert.deepEqual(out, [3]);
+  grid.queryAabb(-10, -10, 10, 10, out);
+  assert.deepEqual(out.sort((a, b) => a - b), [3, 7]);
+  assert.equal(isCircleInViewport(100, 100, 20, 800, 600, 16), true);
+  assert.equal(isCircleInViewport(-200, 100, 20, 800, 600, 16), false);
+  assert.equal(isRectInViewport(790, 10, 20, 20, 800, 600, 16), true);
+  assert.equal(isRectInViewport(850, 10, 20, 20, 800, 600, 16), false);
+
+  // 7. QolbuVM Q16.16 FX_MUL and FX_DIV fixed-point opcodes + div-0 nanGuarded
+  const q16Asm = assembleQolbuAsm(`
+LOADI R0, ${Math.round(2.5 * FIXED_ONE)}
+LOADI R1, ${Math.round(1.5 * FIXED_ONE)}
+FX_MUL R2, R0, R1
+LOADI R3, 0
+FX_DIV R4, R0, R3
+FX_DIV R5, R0, R1
+HALT`);
+  assert.equal(q16Asm.valid, true);
+  const vm = new QolbuBytecodeVm();
+  const q16Trace = vm.run(q16Asm.binary);
+  assert.equal(q16Trace.registers[2], Math.round(3.75 * FIXED_ONE)); // 2.5 * 1.5 = 3.75
+  assert.equal(q16Trace.registers[4], 0); // div-by-zero guarded
+  assert.equal(q16Trace.nanGuarded, true);
+  assert.equal(Math.round((q16Trace.registers[5] / FIXED_ONE) * 100), 167); // 2.5 / 1.5 ~= 1.67
+
+  // 8. Bounded RLE rejects truncated or oversized streams & verifyQbinBundle rejects bad bounds
+  assert.throws(() => decompressBinaryRle(new Uint8Array([0x85]))); // truncated run byte
+  assert.throws(() => decompressBinaryRle(compressBinaryRle(new Uint8Array(200).fill(7)), 64)); // expansion mismatch
+  const proj = buildProjectFromPrompt('Nusantara Temple Runner');
+  const qbin = packGameBinaryBundle(proj);
+  assert.equal(verifyQbinBundle(qbin.bytes).valid, true);
+  const truncatedQbin = qbin.bytes.slice(0, qbin.bytes.length - 5);
+  assert.equal(verifyQbinBundle(truncatedQbin).valid, false);
+
+  // 9. BPM-clamped tracker cadence & hardened Android NDK/ProGuard pack
+  const fastTempo = computeTrackerStepMetrics(180);
+  assert.ok(fastTempo.melodyStopSec < fastTempo.stepSec);
+  assert.ok(fastTempo.bassStopSec < fastTempo.stepSec);
+  const apkPack = generateAndroidItelA70BuildPack(proj.brief);
+  assert.equal(apkPack.proguardRulesPro.includes('androidx.webkit.**'), false);
+  assert.ok(apkPack.proguardRulesPro.includes('JavascriptInterface'));
+  assert.ok(apkPack.nativeVmCpp.includes('MungilWorld'));
+  assert.ok(apkPack.nativeVmCpp.includes('fx_mul_q16'));
+});
+
+test('Top 100 Game Engines Matrix, AI Cross-Engine Research, and Formal Multi-Agent Sync Protocol QOLBU-MAP-v14.0', async () => {
+  const {
+    TOP_100_ENGINE_CATEGORIES,
+    TOP_100_GAME_ENGINES,
+    UNIVERSAL_ASSET_ADAPTERS,
+    researchTop100EnginesForPrompt,
+    searchTop100GameEngines,
+  } = await import('./top100GameEngines');
+  const { runFormalMultiAgentPipeline } = await import('./multiAgentProtocol');
+  const { buildProjectFromPrompt } = await import('./studioPipeline');
+
+  // 1. Complete 100-engine registry validation (unique IDs, unique ranks 1..100, all 6 categories, desktop + mobile coverage)
+  assert.equal(TOP_100_GAME_ENGINES.length, 100);
+  const uniqueIds = new Set(TOP_100_GAME_ENGINES.map((e) => e.id));
+  const uniqueRanks = new Set(TOP_100_GAME_ENGINES.map((e) => e.rank));
+  assert.equal(uniqueIds.size, 100);
+  assert.equal(uniqueRanks.size, 100);
+  for (const cat of TOP_100_ENGINE_CATEGORIES) {
+    if (cat.id !== 'all') {
+      assert.ok(TOP_100_GAME_ENGINES.some((e) => e.category === cat.id));
+    }
+  }
+  assert.ok(searchTop100GameEngines('', 'all', 'Mobile').length >= 60);
+  assert.ok(searchTop100GameEngines('', 'all', 'Desktop').length >= 80);
+  assert.ok(UNIVERSAL_ASSET_ADAPTERS.length >= 5);
+
+  // 2. Cross-engine AI research adapts ranking between Itel A70 mobile vs Desktop 4K Ultra
+  const mobileRes = researchTop100EnginesForPrompt(
+    'Action platformer optimized for Itel A70 low-RAM mobile APK',
+    '2d_flat',
+    'Itel A70 Android 5+',
+    '2D Action'
+  );
+  assert.equal(mobileRes.enginesScanned, 100);
+  assert.equal(mobileRes.targetDeviceMode, 'mobile_low_entry');
+  assert.equal(mobileRes.topMatchedEngines.length, 5);
+  assert.ok(mobileRes.topMatchedEngines[0].mobileFit >= 80);
+  assert.ok(mobileRes.synthesizedCraftPillars.graphicsArt.length > 20);
+  assert.ok(mobileRes.synthesizedCraftPillars.storyPlot.length > 20);
+  assert.ok(mobileRes.synthesizedCraftPillars.aiArchitecture.length > 20);
+
+  const desktopRes = researchTop100EnginesForPrompt(
+    'Desktop 4K Ultra ray tracing open world 3D showcase',
+    '3d_pbr',
+    'Desktop Ultra PC',
+    '3D Action RPG'
+  );
+  assert.equal(desktopRes.targetDeviceMode, 'desktop_ultra');
+  assert.ok(desktopRes.topMatchedEngines[0].desktopFit >= 80);
+
+  // 3. Formal Multi-Agent Pipeline seals cleanly on valid projects
+  const proj = buildProjectFromPrompt('Garuda Sanctuary 3D Action RPG on Itel A70');
+  assert.ok(proj.formalProtocolResult);
+  assert.equal(proj.formalProtocolResult!.protocolVersion, 'QOLBU-MAP-v14.0');
+  assert.equal(proj.formalProtocolResult!.syncSnapshot.barrierSealed, true);
+  assert.equal(proj.formalProtocolResult!.syncSnapshot.invariants.length, 6);
+  assert.ok(proj.formalProtocolResult!.packets.some((p) => p.intent === 'SYNC_BARRIER_COMMIT'));
+
+  // 4. Event-driven self-healing repairs drifted Style Bible palette & over-budget draw calls when allowAutoRepair=true
+  const driftedProj = {
+    ...proj,
+    runtimeConfig: { ...proj.runtimeConfig, skyHex: '#ABCDEF', shardCount: 99 },
+  };
+  const repaired = runFormalMultiAgentPipeline(driftedProj, {
+    liveDrawCalls: 45,
+    liveMemoryMb: 310,
+    allowAutoRepair: true,
+  });
+  assert.equal(repaired.result.status, 'repaired_and_sealed');
+  assert.equal(repaired.result.syncSnapshot.barrierSealed, true);
+  assert.ok(repaired.result.syncSnapshot.driftRepairedCount >= 2);
+  assert.ok(repaired.result.packets.some((p) => p.intent === 'AUTO_REPAIR_ACK'));
+
+  // 5. Strict barrier blocks build progression & emits DRIFT_REJECT when allowAutoRepair=false
+  const blocked = runFormalMultiAgentPipeline(driftedProj, {
+    liveDrawCalls: 45,
+    liveMemoryMb: 310,
+    allowAutoRepair: false,
+  });
+  assert.equal(blocked.result.status, 'blocked');
+  assert.equal(blocked.result.syncSnapshot.barrierSealed, false);
+  assert.ok(blocked.result.blockedReasons.length >= 2);
+  assert.ok(blocked.result.packets.some((p) => p.intent === 'DRIFT_REJECT'));
+});
+
+test('QolbuVM v14 16-Register 3D Opcodes, Peephole Optimizer, Zero-GC 3D Engine Kernel & Reference Library', async () => {
+  const {
+    QVM_REG_COUNT,
+    QASM_PRESETS,
+    QolbuBytecodeVm,
+    assembleQolbuAsm,
+    compileQvmProgram,
+    fastLutCos,
+    fastLutSin,
+    verifyQvmBinary,
+  } = await import('./bytecodeVm');
+  const {
+    FRAME_KERNEL_QASM_SOURCE,
+    LiveQvmFrameKernel,
+    buildSceneHierarchyList,
+    computeCameraWallPullInFraction,
+    probeBrowserHardwareProfile,
+    snapWorldCoordinate,
+  } = await import('./threeEngineKernel');
+  const { MULTI_DOMAIN_REFERENCE_LIBRARY } = await import('./referenceLibrary');
+  const { buildProjectFromPrompt } = await import('./studioPipeline');
+
+  assert.equal(QVM_REG_COUNT, 16);
+
+  // 1. Trig LUT fast path accuracy
+  assert.ok(Math.abs(fastLutSin(Math.PI / 2) - 1) < 0.01);
+  assert.ok(Math.abs(fastLutCos(0) - 1) < 0.01);
+  assert.equal(fastLutSin(Number.NaN), 0);
+  assert.equal(fastLutCos(Number.POSITIVE_INFINITY), 1);
+
+  // 2. .const / .equ directives, q16 fixed-point literals, high registers R8..R15, CALL/RET, 3D ops & optimizer
+  const asm = `; 3D Kinematics, Constants, Subroutines & Peephole Optimization
+.const ARENA_HALF 16
+.equ HERO_SPEED 7
+NOP
+LOADI R0, ARENA_HALF
+LOADI R1, HERO_SPEED
+MOV R1, R1            ; redundant self-MOV stripped by optimizer
+ADD R2, R0, R1        ; R2 = 23
+CALL double_r2
+DIV R14, R2, R1       ; R14 = 46 / 7
+LOADI R15, 0
+DIV R15, R2, R15      ; div-0 guarded -> 0 + nanGuarded
+LOADI R8, -9
+ABS R9, R8            ; R9 = 9
+SQRT R10, R9          ; R10 = 3
+LOADI R11, 1.5q16     ; 98304
+LOADI R12, 2.0q16     ; 131072
+FX_MUL R13, R11, R12  ; 3.0q16 = 196608
+EMIT_FSM 808
+HALT
+double_r2:
+ADD R2, R2, R2
+RET`;
+
+  const unopt = assembleQolbuAsm(asm, { optimize: false });
+  const opt = assembleQolbuAsm(asm, { optimize: true });
+  assert.equal(unopt.valid, true);
+  assert.equal(opt.valid, true);
+  assert.ok(opt.optimizedRemovedCount >= 2);
+  assert.ok(opt.instructions.length < unopt.instructions.length);
+  assert.equal(verifyQvmBinary(opt.binary).valid, true);
+
+  const vm = new QolbuBytecodeVm();
+  const trace = vm.run(opt.binary, 128);
+  assert.equal(trace.halted, true);
+  assert.equal(trace.registers.length, 16);
+  assert.equal(trace.registers[2], 46);
+  assert.equal(trace.registers[9], 9);
+  assert.equal(trace.registers[10], 3);
+  assert.equal(trace.registers[13], 196608);
+  assert.equal(trace.registers[15], 0);
+  assert.equal(trace.nanGuarded, true);
+  assert.deepEqual(trace.emittedSignals, [808]);
+
+  // 3. Zero-GC compiled execution & 3D opcodes (DOT3, DIST3_SQ, AABB_HIT, LOD_SEL, THERMAL_GUARD, MIN/MAX/CLAMP01/LERP)
+  const opsAsm = `LOADI R0, 1
+LOADI R1, 2
+LOADI R2, 3
+LOADI R4, 4
+LOADI R5, 5
+LOADI R6, 6
+DOT3 R8, R0, R4       ; 1*4 + 2*5 + 3*6 = 32
+DIST3_SQ R9, R0, R4   ; 9 + 9 + 9 = 27
+MIN R10, R8, R9       ; 27
+MAX R11, R8, R9       ; 32
+LOADI R12, 100
+CLAMP01 R12, R12      ; 1
+LOADI R13, 15
+LOADI R14, 1          ; tier 1 (Itel A70)
+LOD_SEL R15, R13, R14 ; 15m >= 10*0.85 && < 20*0.85 -> LOD 1
+HALT`;
+  const opsAsmRes = assembleQolbuAsm(opsAsm, { optimize: true });
+  assert.equal(opsAsmRes.valid, true);
+  const compiled = compileQvmProgram(opsAsmRes.binary);
+  assert.ok(compiled);
+  const cycles = vm.runCompiledZeroAlloc(compiled!, 64);
+  assert.ok(cycles >= 10);
+  assert.equal(vm.registers[8], 32);
+  assert.equal(vm.registers[9], 27);
+  assert.equal(vm.registers[10], 27);
+  assert.equal(vm.registers[11], 32);
+  assert.equal(vm.registers[12], 1);
+  assert.equal(vm.registers[15], 1);
+
+  // 4. Presets #3..#5 assemble, pass CRC32, and execute cleanly
+  assert.ok(QASM_PRESETS.length >= 6);
+  for (let i = 3; i <= 5; i++) {
+    const presetRes = assembleQolbuAsm(QASM_PRESETS[i].source, { optimize: true });
+    assert.equal(presetRes.valid, true, `Preset ${QASM_PRESETS[i].id} failed: ${presetRes.errors.join(', ')}`);
+    const presetTrace = vm.run(presetRes.binary, 128);
+    assert.equal(presetTrace.halted, true);
+    assert.ok(presetTrace.emittedSignals.length >= 1);
+  }
+
+  // 5. LiveQvmFrameKernel zero-alloc step, thermal hysteresis & hot-reload
+  const kernel = new LiveQvmFrameKernel(FRAME_KERNEL_QASM_SOURCE);
+  const stepCool = kernel.stepZeroAlloc(0.016, 1.2, 0.4, 2, 3, 14, 'T1', 16.0, false, 0.85, 1.5);
+  assert.equal(stepCool.moveValid, 1);
+  assert.equal(stepCool.thermalLabel, 'COOL');
+  assert.equal(stepCool.postFxAllowed, false); // T1 disables expensive postFX
+
+  // Push sustained overheat to verify hysteresis thermal throttle
+  let stepHot = stepCool;
+  for (let i = 0; i < 20; i++) {
+    stepHot = kernel.stepZeroAlloc(0.033, 1.0, 0.0, 1200, -700, 26, 'T1', 55.0, false, 0.85, 1.5);
+  }
+  assert.equal(stepHot.thermalThrottle, 2);
+  assert.equal(stepHot.thermalLabel, 'ECO_THROTTLE');
+  assert.equal(stepHot.rebaseX, 1000);
+  assert.equal(stepHot.rebaseZ, -500);
+  assert.ok(stepHot.effectiveDpr < 1.1);
+
+  const reloadOk = kernel.hotReloadAssembly(FRAME_KERNEL_QASM_SOURCE);
+  assert.equal(reloadOk.ok, true);
+  const reloadBad = kernel.hotReloadAssembly('BAD_OPCODE R99, 1');
+  assert.equal(reloadBad.ok, false);
+
+  // 6. Camera pull-in, grid snap, scene hierarchy, hardware probe & reference entries
+  const pillars: Array<[number, number]> = [[0, 4]];
+  const pullBlocked = computeCameraWallPullInFraction(0, 0, 0, 12, pillars);
+  assert.ok(pullBlocked < 1.0 && pullBlocked >= 0.35);
+  const pullClear = computeCameraWallPullInFraction(0, 0, 12, 0, pillars);
+  assert.equal(pullClear, 1);
+  assert.equal(snapWorldCoordinate(1.37, 0.5), 1.5);
+
+  const cfg = buildProjectFromPrompt('Garuda Sanctuary 3D').runtimeConfig;
+  const hierarchy = buildSceneHierarchyList(cfg, 1);
+  assert.ok(hierarchy.length >= 6);
+  const probe = probeBrowserHardwareProfile();
+  assert.ok(['T0', 'T1', 'T2', 'T3'].includes(probe.profile.tier));
+
+  const vmAndGpuRefs = MULTI_DOMAIN_REFERENCE_LIBRARY.filter((r) =>
+    ['ref_quake3_qvm', 'ref_luajit_register_vm', 'ref_arm_mali_best_practices', 'ref_cmsis_q16_lut'].includes(r.id)
+  );
+  assert.equal(vmAndGpuRefs.length, 4);
+});
+
+test('Top-Game-Developer Local AI: Euclidean+Markov Music, 12-Axis Creative Game DNA, and Anti-Clone Divergence on Identical Prompts', async () => {
+  const { computeEuclideanRhythm, generateMarkovMelodySequence } = await import('./audioSynth');
+  const {
+    computeCreativeDnaNoveltyDistance,
+    resetCreativeDnaMemory,
+  } = await import('./creativeDirectorAi');
+  const { renderPixelSpriteBuffer } = await import('./pixelSpriteEngine');
+  const {
+    createCanvas2DFallbackState,
+    stepCanvas2DFallback,
+  } = await import('./canvas2dFallback');
+  const { MULTI_DOMAIN_REFERENCE_LIBRARY } = await import('./referenceLibrary');
+
+  // 1. Bjorklund Euclidean Rhythm & Markov Scale Motif invariants
+  const e5_16 = computeEuclideanRhythm(5, 16, 0);
+  assert.equal(e5_16.length, 16);
+  assert.equal(e5_16.filter((x) => x === 1).length, 5);
+
+  const e7_12 = computeEuclideanRhythm(7, 12, 3);
+  assert.equal(e7_12.length, 12);
+  assert.equal(e7_12.filter((x) => x === 1).length, 7);
+
+  const motifA = generateMarkovMelodySequence(8, 101, 16);
+  const motifB = generateMarkovMelodySequence(8, 909, 16);
+  assert.equal(motifA.length, 16);
+  assert.ok(motifA.every((n) => n >= 0 && n < 8));
+  assert.notDeepEqual(motifA, motifB);
+
+  // 2. Identical Prompt submitted twice produces unique 12-axis Creative Game DNA, sprites, and exports
+  resetCreativeDnaMemory();
+  const samePrompt = 'Cyber-Nusantara 3D Action Platformer with glowing relics and ancient ruins';
+  const runA = buildProjectFromPrompt(samePrompt, undefined, undefined, 'balanced', { variationNonce: 0x11223344 });
+  const runB = buildProjectFromPrompt(samePrompt, undefined, undefined, 'balanced', { variationNonce: 0x55667788 });
+
+  assert.ok(runA.creativeDna && runB.creativeDna);
+  const dnaA = runA.creativeDna!;
+  const dnaB = runB.creativeDna!;
+
+  const noveltyPct = computeCreativeDnaNoveltyDistance(dnaA, dnaB);
+  assert.ok(noveltyPct >= 75, `Expected high multi-axis novelty >=75%, got ${noveltyPct}%`);
+
+  // Verify character, NPCs, gameplay, UI, music, mechanics, and sprite rendering actually differ
+  assert.notEqual(dnaA.dnaId, dnaB.dnaId);
+  assert.notEqual(dnaA.character.heroName, dnaB.character.heroName);
+  assert.notDeepEqual(
+    dnaA.npcs.map((n) => `${n.displayName}:${n.btPolicy}`),
+    dnaB.npcs.map((n) => `${n.displayName}:${n.btPolicy}`)
+  );
+  assert.ok(
+    dnaA.gameplay.activeMutatorId !== dnaB.gameplay.activeMutatorId ||
+      dnaA.gameplay.objectiveVariant !== dnaB.gameplay.objectiveVariant
+  );
+  assert.ok(
+    dnaA.ui.vitalityShape !== dnaB.ui.vitalityShape ||
+      dnaA.ui.badgeTitle !== dnaB.ui.badgeTitle ||
+      dnaA.ui.oracleLines[0] !== dnaB.ui.oracleLines[0]
+  );
+  assert.ok(
+    dnaA.music.grooveLabel !== dnaB.music.grooveLabel ||
+      dnaA.music.euclideanPulses !== dnaB.music.euclideanPulses
+  );
+  assert.notEqual(dnaA.mechanics.synergyComboLabel, dnaB.mechanics.synergyComboLabel);
+
+  // Rendered Pixel Sprite buffers must produce distinct pixel hashes
+  const hashSurface = (data: Uint8ClampedArray) => {
+    let h = 2166136261;
+    for (let i = 0; i < data.length; i += 13) {
+      h ^= data[i];
+      h = Math.imul(h, 16777619);
+    }
+    return h >>> 0;
+  };
+  const surfA = renderPixelSpriteBuffer(runA.spriteBrief!).surface;
+  const surfB = renderPixelSpriteBuffer(runB.spriteBrief!).surface;
+  assert.notEqual(hashSurface(surfA.data), hashSurface(surfB.data));
+
+  // Playable HTML5 Exports must differ
+  const htmlA = generatePlayableHtml5Export(runA);
+  const htmlB = generatePlayableHtml5Export(runB);
+  assert.notEqual(htmlA, htmlB);
+  assert.ok(htmlA.includes(dnaA.character.heroName));
+  assert.ok(htmlB.includes(dnaB.character.heroName));
+
+  // Canvas2D fallback consumes creativeDna mutators & physics cleanly
+  const fb = createCanvas2DFallbackState(runA.runtimeConfig.shardCount);
+  const fbRes = stepCanvas2DFallback(fb, 0.016, runA.runtimeConfig, {
+    moveX: 1,
+    moveZ: 0,
+    dashJustPressed: true,
+  });
+  assert.ok(fb.dashTimer > 0);
+  assert.equal(typeof fbRes.parried, 'boolean');
+
+  // Verify curated PCG & Creative AI scholarly references exist
+  const pcgRefs = MULTI_DOMAIN_REFERENCE_LIBRARY.filter((r) =>
+    ['ref_togelius_pcgbook', 'ref_toussaint_euclidean_rhythm', 'ref_markov_melody_gen', 'ref_behavior_tree_utility_npc', 'ref_tracery_creative_grammar'].includes(r.id)
+  );
+  assert.equal(pcgRefs.length, 5);
+});

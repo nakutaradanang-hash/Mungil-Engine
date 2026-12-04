@@ -66,7 +66,7 @@ export function buildMobilePerformancePdfModel(
   };
 }
 
-export function exportBuildAnalysisPdf(
+export function createBuildAnalysisPdfDoc(
   project: StudioProjectState,
   builds: BuildRecordItem[],
   tests: AutomatedTestCaseResult[],
@@ -77,7 +77,7 @@ export function exportBuildAnalysisPdf(
       'fps' | 'cpuMs' | 'gpuMs' | 'drawCalls' | 'triangles' | 'memoryMb' | 'texturesMb' | 'meshesMb' | 'audioMb' | 'runtimeMb'
     >
   >
-) {
+): { doc: jsPDF; model: MobilePerformancePdfModel; slug: string } {
   const model = buildMobilePerformancePdfModel(project, telemetry, audit, tests);
   const doc = new jsPDF({ unit: 'pt', format: 'a4' });
   let y = 48;
@@ -150,7 +150,7 @@ export function exportBuildAnalysisPdf(
   y += 8;
 
   line('6. Recent CI/CD Build History', 13, true, [15, 23, 42]);
-  builds.slice(0, 6).forEach((b) => {
+  (builds ?? []).slice(0, 6).forEach((b) => {
     line(
       `  ${b.versionTag} [${b.status.toUpperCase()}] ${b.targetPlatform} · CPU ${b.cpuMs}ms · GPU ${b.gpuMs}ms · ${b.drawCalls} DC · ${b.memoryMb} MB · ${b.fpsAvg} FPS`,
       9.5
@@ -158,5 +158,42 @@ export function exportBuildAnalysisPdf(
   });
 
   const slug = sanitizeSlug(project.brief.title, 'mungil-build');
+  return { doc, model, slug };
+}
+
+export function generateBuildAnalysisPdfBytes(
+  project: StudioProjectState,
+  builds: BuildRecordItem[],
+  tests: AutomatedTestCaseResult[],
+  audit: QolbuAuditReport,
+  telemetry?: Partial<
+    Pick<
+      LiveTelemetrySnapshot,
+      'fps' | 'cpuMs' | 'gpuMs' | 'drawCalls' | 'triangles' | 'memoryMb' | 'texturesMb' | 'meshesMb' | 'audioMb' | 'runtimeMb'
+    >
+  >
+): { bytes: Uint8Array; filename: string; model: MobilePerformancePdfModel } {
+  const { doc, model, slug } = createBuildAnalysisPdfDoc(project, builds, tests, audit, telemetry);
+  const arrayBuffer = doc.output('arraybuffer') as ArrayBuffer;
+  return {
+    bytes: new Uint8Array(arrayBuffer),
+    filename: `${slug}-build-analysis.pdf`,
+    model,
+  };
+}
+
+export function exportBuildAnalysisPdf(
+  project: StudioProjectState,
+  builds: BuildRecordItem[],
+  tests: AutomatedTestCaseResult[],
+  audit: QolbuAuditReport,
+  telemetry?: Partial<
+    Pick<
+      LiveTelemetrySnapshot,
+      'fps' | 'cpuMs' | 'gpuMs' | 'drawCalls' | 'triangles' | 'memoryMb' | 'texturesMb' | 'meshesMb' | 'audioMb' | 'runtimeMb'
+    >
+  >
+) {
+  const { doc, slug } = createBuildAnalysisPdfDoc(project, builds, tests, audit, telemetry);
   doc.save(`${slug}-build-analysis.pdf`);
 }

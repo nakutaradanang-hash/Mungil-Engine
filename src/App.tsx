@@ -37,6 +37,7 @@ import {
   loadStudioWorkspaceSnapshot,
   saveStudioWorkspaceSnapshot,
 } from './engine/storageRecovery';
+import { runFormalMultiAgentPipeline } from './engine/multiAgentProtocol';
 import {
   applyCreativeVariantToProject,
   buildProjectFromPrompt,
@@ -52,8 +53,11 @@ import type {
   BuildRecordItem,
   CiCdPipelineRunReport,
   CommitItem,
+  CrashLogEntry,
+  CrashLogSource,
   CreativeSpecVariant,
   GameRuntimeConfig,
+  GeneratedGameLibraryItem,
   LiveTelemetrySnapshot,
   MultiAgentHandoffReport,
   PostLaunchMetricPoint,
@@ -76,6 +80,7 @@ interface StudioErrorBoundaryProps {
   onAutoFixAssets?: () => void;
   onProceedBuildAnyway?: () => void;
   onDismissPreBuildReport?: () => void;
+  onErrorCaptured?: (error: Error, componentStack: string) => void;
 }
 
 class StudioErrorBoundary extends React.Component<
@@ -89,6 +94,10 @@ class StudioErrorBoundary extends React.Component<
 
   static getDerivedStateFromError(error: Error) {
     return { hasError: true, message: error.message };
+  }
+
+  componentDidCatch(error: Error, info: React.ErrorInfo) {
+    this.props.onErrorCaptured?.(error, info.componentStack ?? '');
   }
 
   render() {
@@ -378,9 +387,39 @@ export default function App() {
   const [aiNotice, setAiNotice] = useState<string | null>(null);
   const [quickSearchOpen, setQuickSearchOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
-  const [onboardingOpen, setOnboardingOpen] = useState(() => {
-    if (isAutoStart || typeof window === 'undefined') return false;
-    return window.localStorage.getItem('mungil_v13_onboarded') !== '1';
+  // Keep onboarding closed on initial load so prompt generator is immediately unobstructed
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
+
+  const [generatedLibrary, setGeneratedLibrary] = useState<GeneratedGameLibraryItem[]>(() => {
+    const seedProject =
+      initialWorkspaceLoad.snapshot?.project ??
+      buildProjectFromPrompt('Cyber-Nusantara 3D Sanctuary Guardian optimized for Itel A70', 'Aetherfall Sanctuary');
+    const seedEntry: GeneratedGameLibraryItem = {
+      id: 'lib-initial-1',
+      title: seedProject.brief.title,
+      genre: seedProject.brief.genre,
+      projectionMode: seedProject.runtimeConfig.projectionMode,
+      variationSeed: seedProject.runtimeConfig.variationSeed ?? 0x13579bdf,
+      variationTag: seedProject.runtimeConfig.variationTag ?? 'Canonical Seed',
+      prompt: seedProject.brief.prompt,
+      createdAt: new Date().toISOString(),
+      project: seedProject,
+    };
+    if (typeof window === 'undefined') return [seedEntry];
+    const parsed = safeJsonParse<GeneratedGameLibraryItem[]>(
+      window.localStorage.getItem('mungil_v13_generated_library') || '[]',
+      []
+    );
+    return Array.isArray(parsed) && parsed.length > 0 ? parsed.slice(0, 12) : [seedEntry];
+  });
+
+  const [crashLogs, setCrashLogs] = useState<CrashLogEntry[]>(() => {
+    if (typeof window === 'undefined') return [];
+    const parsed = safeJsonParse<CrashLogEntry[]>(
+      window.localStorage.getItem('mungil_v13_crash_logs') || '[]',
+      []
+    );
+    return Array.isArray(parsed) ? parsed.slice(0, 50) : [];
   });
 
   const [notifications, setNotifications] = useState<StudioNotification[]>([
@@ -575,6 +614,120 @@ export default function App() {
     ]);
   };
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      window.localStorage.setItem('mungil_v13_generated_library', JSON.stringify(generatedLibrary.slice(0, 12)));
+    } catch {
+      // Ignore storage quota warning
+    }
+  }, [generatedLibrary]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      window.localStorage.setItem('mungil_v13_crash_logs', JSON.stringify(crashLogs.slice(0, 50)));
+    } catch {
+      // Ignore storage quota warning
+    }
+  }, [crashLogs]);
+
+  const reportCrashAndNotify = (input: {
+    source: CrashLogSource;
+    severity: CrashLogEntry['severity'];
+    versionTag?: string;
+    message: string;
+    stack?: string;
+    context?: string;
+    isBuildFailure?: boolean;
+  }) => {
+    const entry: CrashLogEntry = {
+      id: `crash-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      source: input.source,
+      severity: input.severity,
+      versionTag: input.versionTag ?? builds[0]?.versionTag ?? 'v13.0-dev',
+      message: input.message.slice(0, 480),
+      stack: (input.stack ?? '').slice(0, 1600),
+      context: input.context ?? activeSection,
+      notified: true,
+      resolved: false,
+      timestamp: new Date().toISOString(),
+    };
+    setCrashLogs((prev) => [entry, ...prev.slice(0, 49)]);
+    pushNotification({
+      channel: input.isBuildFailure ? 'email' : 'build',
+      severity: 'error',
+      title: input.isBuildFailure
+        ? `Build Failure Alert (${entry.versionTag})`
+        : `Crash Captured (${entry.source})`,
+      body: entry.message,
+    });
+
+    if (typeof fetch !== 'undefined') {
+      const endpoint = input.isBuildFailure ? '/api/alerts/build-failure' : '/api/crashes';
+      void fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(entry),
+      }).catch(() => {
+        // Offline crash entry stays preserved in local dashboard
+      });
+    }
+  };
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    void fetch('/api/crashes')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { crashes?: CrashLogEntry[] } | null) => {
+        if (data?.crashes && data.crashes.length > 0) {
+          setCrashLogs((prev) => {
+            const seen = new Set(prev.map((c) => c.id));
+            const merged = [...prev];
+            for (const item of data.crashes!) {
+              if (!seen.has(item.id)) merged.push(item);
+            }
+            return merged.slice(0, 50);
+          });
+        }
+      })
+      .catch(() => {
+        // Offline mode
+      });
+
+    const onWinError = (event: ErrorEvent) => {
+      reportCrashAndNotify({
+        source: 'runtime_error',
+        severity: 'error',
+        message: event.message || 'Uncaught studio runtime error',
+        stack: event.error instanceof Error ? event.error.stack || '' : `${event.filename}:${event.lineno}`,
+        context: 'window.onerror',
+      });
+    };
+    const onUnhandledRejection = (event: PromiseRejectionEvent) => {
+      const msg =
+        event.reason instanceof Error
+          ? event.reason.message
+          : typeof event.reason === 'string'
+            ? event.reason
+            : 'Unhandled async promise rejection';
+      reportCrashAndNotify({
+        source: 'unhandled_rejection',
+        severity: 'error',
+        message: msg,
+        stack: event.reason instanceof Error ? event.reason.stack || '' : '',
+        context: 'window.unhandledrejection',
+      });
+    };
+
+    window.addEventListener('error', onWinError);
+    window.addEventListener('unhandledrejection', onUnhandledRejection);
+    return () => {
+      window.removeEventListener('error', onWinError);
+      window.removeEventListener('unhandledrejection', onUnhandledRejection);
+    };
+  }, []);
+
   const runAndPushBuildAuditorSummary = (assetsOverride?: PreBuildAssetInput[]) => {
     const audit = runBuildAuditorScan(
       project.stateMachine,
@@ -747,19 +900,39 @@ export default function App() {
       setAiNotice('Synthesized deterministic 18-agent AAA blueprint locally.');
     } finally {
       window.clearTimeout(timer);
-      // Evaluate final strict handoff gate against active importedAssets so UI immediately reflects any blocker
+      // Evaluate final strict handoff gate + formal QOLBU-MAP-v14.0 sync barrier against active importedAssets
       const handoffCheck = runMultiAgentHandoffOrchestration(localBase, {
         importedAssets,
         liveDrawCalls: activeMetrics.drawCalls,
         liveMemoryMb: activeMetrics.memoryMb,
         allowAutoRepair: false,
       });
-      localBase = handoffCheck.project;
+      localBase = runFormalMultiAgentPipeline(handoffCheck.project, {
+        importedAssets,
+        liveDrawCalls: activeMetrics.drawCalls,
+        liveMemoryMb: activeMetrics.memoryMb,
+        allowAutoRepair: false,
+      }).project;
       setProjectionMode(localBase.runtimeConfig.projectionMode);
       setProject((prev) => ({
         ...localBase,
         dbId: prev.dbId,
       }));
+      const libEntry: GeneratedGameLibraryItem = {
+        id: `lib-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        title: localBase.brief.title,
+        genre: localBase.brief.genre,
+        projectionMode: localBase.runtimeConfig.projectionMode,
+        variationSeed: localBase.runtimeConfig.variationSeed ?? 0x13579bdf,
+        variationTag: localBase.runtimeConfig.variationTag ?? 'Adaptive Seed',
+        prompt: localBase.brief.prompt,
+        createdAt: new Date().toISOString(),
+        project: localBase,
+      };
+      setGeneratedLibrary((prev) => [
+        libEntry,
+        ...prev.filter((item) => !(item.title === libEntry.title && item.variationSeed === libEntry.variationSeed)).slice(0, 11),
+      ]);
       setIsGenerating(false);
       pushNotification({
         channel: 'push',
@@ -821,7 +994,13 @@ export default function App() {
     );
     setProject((prev) => {
       const updated = { ...prev, stateMachine: nextFsm, techDocsMd: updatedDocs };
-      return runMultiAgentHandoffOrchestration(updated, {
+      const handoffProj = runMultiAgentHandoffOrchestration(updated, {
+        importedAssets,
+        liveDrawCalls: liveMetricsRef.current.drawCalls,
+        liveMemoryMb: liveMetricsRef.current.memoryMb,
+        allowAutoRepair: false,
+      }).project;
+      return runFormalMultiAgentPipeline(handoffProj, {
         importedAssets,
         liveDrawCalls: liveMetricsRef.current.drawCalls,
         liveMemoryMb: liveMetricsRef.current.memoryMb,
@@ -884,11 +1063,14 @@ export default function App() {
         body: 'Technical Docs regenerated and Itel A70 release profile passed.',
       });
     } else {
-      pushNotification({
-        channel: 'email',
-        severity: 'error',
-        title: `ALERT: Build ${versionTag} Failed`,
-        body: newBuild.errorSummary,
+      reportCrashAndNotify({
+        source: 'build_failure',
+        severity: 'critical',
+        versionTag,
+        message: newBuild.errorSummary || `Build ${versionTag} failed verification`,
+        stack: newBuild.logText,
+        context: newBuild.targetPlatform,
+        isBuildFailure: true,
       });
     }
 
@@ -981,7 +1163,13 @@ export default function App() {
         ...prev,
         eventBus: [remediationMsg, ...prev.eventBus],
       };
-      return runMultiAgentHandoffOrchestration(nextProj, {
+      const handoffProj = runMultiAgentHandoffOrchestration(nextProj, {
+        importedAssets: fixed,
+        liveDrawCalls: Math.min(liveMetricsRef.current.drawCalls, 30),
+        liveMemoryMb: Math.min(liveMetricsRef.current.memoryMb, 240),
+        allowAutoRepair: true,
+      }).project;
+      return runFormalMultiAgentPipeline(handoffProj, {
         importedAssets: fixed,
         liveDrawCalls: Math.min(liveMetricsRef.current.drawCalls, 30),
         liveMemoryMb: Math.min(liveMetricsRef.current.memoryMb, 240),
@@ -1031,11 +1219,14 @@ export default function App() {
       if (!report.assetReport.passed) {
         setPreBuildReport(report.assetReport);
       }
-      pushNotification({
-        channel: 'email',
-        severity: 'error',
-        title: `CI/CD ${report.versionTag} Blocked`,
-        body: report.buildRecord.errorSummary || 'Diagnostic failures logged in CI/CD console.',
+      reportCrashAndNotify({
+        source: 'cicd_gate',
+        severity: 'critical',
+        versionTag: report.versionTag,
+        message: report.buildRecord.errorSummary || 'CI/CD Pipeline blocked by validation gate.',
+        stack: report.errorLogs.map((e) => `[${e.code}] ${e.message}`).join('\n'),
+        context: report.buildRecord.targetPlatform,
+        isBuildFailure: true,
       });
     }
 
@@ -1249,6 +1440,15 @@ export default function App() {
             void executeVerifiedBuildRecord('passed');
           }}
           onDismissPreBuildReport={() => setPreBuildReport(null)}
+          onErrorCaptured={(err, componentStack) =>
+            reportCrashAndNotify({
+              source: 'error_boundary',
+              severity: 'critical',
+              message: err.message || 'StudioErrorBoundary caught component error',
+              stack: `${err.stack || ''}\n${componentStack}`.trim(),
+              context: `section:${activeSection}`,
+            })
+          }
         >
           {activeSection === 'director' && (
             <DirectorGddPanel
@@ -1294,7 +1494,13 @@ export default function App() {
                     liveMetricsRef.current.drawCalls,
                     liveMetricsRef.current.memoryMb
                   );
-                  return runMultiAgentHandoffOrchestration(varied, {
+                  const handoffProj = runMultiAgentHandoffOrchestration(varied, {
+                    importedAssets,
+                    liveDrawCalls: liveMetricsRef.current.drawCalls,
+                    liveMemoryMb: liveMetricsRef.current.memoryMb,
+                    allowAutoRepair: false,
+                  }).project;
+                  return runFormalMultiAgentPipeline(handoffProj, {
                     importedAssets,
                     liveDrawCalls: liveMetricsRef.current.drawCalls,
                     liveMemoryMb: liveMetricsRef.current.memoryMb,
@@ -1307,6 +1513,18 @@ export default function App() {
               onInstantPlay={() => {
                 setSandboxAutoStartNonce((n) => n + 1);
                 setActiveSection('sandbox');
+              }}
+              generatedLibrary={generatedLibrary}
+              onPlayLibraryGame={(item) => {
+                setProject(item.project);
+                setProjectionMode(item.project.runtimeConfig.projectionMode);
+                setSandboxAutoStartNonce((n) => n + 1);
+                setActiveSection('sandbox');
+              }}
+              onEditLibraryGame={(item) => {
+                setProject(item.project);
+                setProjectionMode(item.project.runtimeConfig.projectionMode);
+                setAiNotice(`Loaded "${item.title}" into Director Editor for tuning.`);
               }}
               isGenerating={isGenerating}
               aiNotice={aiNotice}
@@ -1413,14 +1631,20 @@ export default function App() {
               onAddValidatedAssetToProject={(asset, detail) => {
                 const nextAssets = [asset, ...importedAssets.filter((item) => item.name !== asset.name)];
                 setImportedAssets(nextAssets);
-                setProject((prev) =>
-                  runMultiAgentHandoffOrchestration(prev, {
+                setProject((prev) => {
+                  const handoffProj = runMultiAgentHandoffOrchestration(prev, {
                     importedAssets: nextAssets,
                     liveDrawCalls: liveMetricsRef.current.drawCalls,
                     liveMemoryMb: liveMetricsRef.current.memoryMb,
                     allowAutoRepair: false,
-                  }).project
-                );
+                  }).project;
+                  return runFormalMultiAgentPipeline(handoffProj, {
+                    importedAssets: nextAssets,
+                    liveDrawCalls: liveMetricsRef.current.drawCalls,
+                    liveMemoryMb: liveMetricsRef.current.memoryMb,
+                    allowAutoRepair: false,
+                  }).project;
+                });
                 pushNotification({
                   channel: 'build',
                   severity: 'success',
@@ -1434,6 +1658,47 @@ export default function App() {
           {activeSection === 'github' && (
             <GitHub33Panel
               adoptedRepos={project.adoptedRepos}
+              projectPrompt={project.brief.prompt}
+              projectGenre={project.brief.genre}
+              targetDevice={project.brief.targetDevice}
+              projectionMode={projectionMode}
+              engineResearch={project.top100EngineResearch}
+              onAdoptEnginePattern={(engineName, dnaTag, recommendedMechanics) => {
+                setProject((prev) => {
+                  const nextRepos = prev.adoptedRepos.includes(dnaTag)
+                    ? prev.adoptedRepos
+                    : [dnaTag, ...prev.adoptedRepos];
+                  const mergedTags = Array.from(
+                    new Set([...(prev.runtimeConfig.mechanicsTags ?? []), ...recommendedMechanics])
+                  ).slice(0, 6);
+                  const nextProj = {
+                    ...prev,
+                    adoptedRepos: nextRepos,
+                    runtimeConfig: {
+                      ...prev.runtimeConfig,
+                      mechanicsTags: mergedTags,
+                      activeDnaSummary: Array.from(
+                        new Set([engineName, ...prev.runtimeConfig.activeDnaSummary])
+                      ).slice(0, 5),
+                    },
+                  };
+                  return runFormalMultiAgentPipeline(
+                    runAll18AgentsPipeline(nextProj, liveMetricsRef.current.drawCalls, liveMetricsRef.current.memoryMb),
+                    {
+                      importedAssets,
+                      liveDrawCalls: liveMetricsRef.current.drawCalls,
+                      liveMemoryMb: liveMetricsRef.current.memoryMb,
+                      allowAutoRepair: true,
+                    }
+                  ).project;
+                });
+                pushNotification({
+                  channel: 'build',
+                  severity: 'success',
+                  title: `Adopted Top-100 Engine Pattern: ${engineName}`,
+                  body: 'Engine craft pillars & mechanics tags synced across GDD, Style Bible, and CodeGen.',
+                });
+              }}
               onToggleAdoptRepo={(repo) =>
                 setProject((prev) => {
                   const exists = prev.adoptedRepos.includes(repo);
@@ -1469,6 +1734,22 @@ export default function App() {
                 liveMetrics.memoryMb
               )}
               importedAssets={importedAssets}
+              crashLogs={crashLogs}
+              onClearCrashLogs={() => {
+                setCrashLogs([]);
+                if (typeof fetch !== 'undefined') {
+                  void fetch('/api/crashes', { method: 'DELETE' }).catch(() => {});
+                }
+              }}
+              onSimulateRuntimeCrash={() =>
+                reportCrashAndNotify({
+                  source: 'runtime_error',
+                  severity: 'error',
+                  message: 'Simulated Mobile Runtime GPU Context Loss & Watchdog Recovery',
+                  stack: 'at ThreeSandboxViewport.stepLoop (ThreeSandboxViewport.tsx:412)\nat QolbuAllocator.evictLru (qolbuCore.ts:198)',
+                  context: '3D Sandbox Watchdog Probe',
+                })
+              }
               onAutoFixAssets={optimizeAssetsList}
               onCiCdComplete={(report) => void handleCiCdComplete(report)}
               onSimulateBuild={(outcome) => void handleSimulateBuild(outcome)}

@@ -35,16 +35,21 @@ import {
   renderSurfaceToHtmlCanvas,
 } from '../engine/pixelSpriteEngine';
 import { runMasterOrchestrationController } from '../engine/masterOrchestrator';
+import { runFormalMultiAgentPipeline } from '../engine/multiAgentProtocol';
 import {
   buildMultiAgentArchitectureBlueprint,
   generatePlayableHtml5Export,
+  runEventDrivenTriadOrchestration,
   runMultiAgentTaskQueuePipeline,
 } from '../engine/studioPipeline';
 import type {
   AudioScaleId,
   CreativeSpecVariant,
   EcosystemConnectorId,
+  EventDrivenPipelineArchitectureTrace,
+  FormalMultiAgentPipelineResult,
   GameRuntimeConfig,
+  GeneratedGameLibraryItem,
   MasterOrchestrationSnapshot,
   ProjectionMode,
   SpritePoseKind,
@@ -65,6 +70,9 @@ interface DirectorGddPanelProps {
   onTriggerFeedbackCycle?: () => void;
   onJumpToSandbox: () => void;
   onInstantPlay?: () => void;
+  generatedLibrary?: GeneratedGameLibraryItem[];
+  onPlayLibraryGame?: (item: GeneratedGameLibraryItem) => void;
+  onEditLibraryGame?: (item: GeneratedGameLibraryItem) => void;
   isGenerating: boolean;
   aiNotice: string | null;
 }
@@ -105,6 +113,9 @@ export const DirectorGddPanel: React.FC<DirectorGddPanelProps> = ({
   onTriggerFeedbackCycle,
   onJumpToSandbox,
   onInstantPlay,
+  generatedLibrary,
+  onPlayLibraryGame,
+  onEditLibraryGame,
   isGenerating,
   aiNotice,
 }) => {
@@ -125,6 +136,8 @@ export const DirectorGddPanel: React.FC<DirectorGddPanelProps> = ({
   const [spriteAnimKind, setSpriteAnimKind] = useState<SpritePoseKind>('idle');
   const [spriteFrameIdx, setSpriteFrameIdx] = useState(0);
   const [manualMasterSnapshot, setManualMasterSnapshot] = useState<MasterOrchestrationSnapshot | null>(null);
+  const [manualEdpTrace, setManualEdpTrace] = useState<EventDrivenPipelineArchitectureTrace | null>(null);
+  const [manualFormalPipeline, setManualFormalPipeline] = useState<FormalMultiAgentPipelineResult | null>(null);
   const spriteCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
@@ -134,10 +147,16 @@ export const DirectorGddPanel: React.FC<DirectorGddPanelProps> = ({
     setTitleInput(project.brief.title);
     setLearningState(getLocalAiSelfLearningState());
     setManualMasterSnapshot(null);
+    setManualEdpTrace(null);
+    setManualFormalPipeline(null);
   }, [project.brief.prompt, project.brief.title]);
 
   const playableHtml = useMemo(() => generatePlayableHtml5Export(project), [project]);
   const blueprint = useMemo(() => buildMultiAgentArchitectureBlueprint(project), [project]);
+  const edpTrace = useMemo(
+    () => manualEdpTrace ?? runEventDrivenTriadOrchestration(project).trace,
+    [manualEdpTrace, project]
+  );
   const taskQueue = useMemo(
     () => project.taskQueueReport ?? runMultiAgentTaskQueuePipeline(project),
     [project]
@@ -148,6 +167,13 @@ export const DirectorGddPanel: React.FC<DirectorGddPanelProps> = ({
       project.masterSnapshot ??
       runMasterOrchestrationController(project, { allowAutoRepair: true }).snapshot,
     [manualMasterSnapshot, project]
+  );
+  const formalProtocol = useMemo(
+    () =>
+      manualFormalPipeline ??
+      project.formalProtocolResult ??
+      runFormalMultiAgentPipeline(project, { allowAutoRepair: true }).result,
+    [manualFormalPipeline, project]
   );
   const fallbackUnified = useMemo(
     () =>
@@ -163,8 +189,9 @@ export const DirectorGddPanel: React.FC<DirectorGddPanelProps> = ({
     () =>
       generateSpriteAtlas512(project.spriteBrief ?? project.brief.prompt, {
         styleBible: project.styleBible,
+        creativeArt: project.creativeDna?.art,
       }),
-    [project.spriteBrief, project.brief.prompt, project.styleBible]
+    [project.spriteBrief, project.brief.prompt, project.styleBible, project.creativeDna?.art]
   );
   const connectorSync = useMemo(
     () => buildConnectorSyncPayload(selectedConnectorId, project),
@@ -564,6 +591,134 @@ export const DirectorGddPanel: React.FC<DirectorGddPanelProps> = ({
         )}
       </form>
 
+      {/* Non-Blocking Multi-Agent Generation Loading Screen */}
+      {isGenerating && (
+        <div
+          role="status"
+          data-testid="generation-loading-screen"
+          className="rounded-2xl border border-amber-500/60 bg-amber-500/10 p-5 space-y-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <RefreshCw className="h-4 w-4 animate-spin text-amber-500" />
+              <span className="font-display text-sm font-semibold text-slate-900 dark:text-white">
+                Generating Unique Game Build via Event-Driven Multi-Agent Pipeline...
+              </span>
+            </div>
+            <span className="font-mono text-[11px] uppercase text-amber-600 dark:text-amber-400">
+              Non-Blocking Synthesis
+            </span>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs font-mono">
+            {[
+              { step: '1. GDD Generator', detail: 'Core Loop & Pillars' },
+              { step: '2. Style Bible', detail: '60-30-10 & Sprite Atlas' },
+              { step: '3. Code Execution', detail: 'FSM, Physics & Audio BPM' },
+              { step: '4. Quality Assurance', detail: 'Itel A70 Budget Gate' },
+            ].map((item) => (
+              <div
+                key={item.step}
+                className="rounded-xl border border-amber-500/35 bg-white/80 dark:bg-slate-950/75 p-3"
+              >
+                <div className="font-bold text-slate-900 dark:text-white">{item.step}</div>
+                <div className="text-[11px] text-slate-600 dark:text-slate-400">{item.detail}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Pustaka Game Hasil Generate (Generated Games Library) */}
+      {generatedLibrary && generatedLibrary.length > 0 && (
+        <div
+          data-testid="generated-games-library"
+          className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-5 space-y-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="font-mono text-xs uppercase text-amber-600 dark:text-amber-400">
+                Pustaka Game Hasil Generate · Saved Variants ({generatedLibrary.length})
+              </p>
+              <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-white">
+                Generated Games Library — Instant Play, Mechanics Editor &amp; HTML5 Export
+              </h3>
+            </div>
+            <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+              {generatedLibrary.length} builds stored locally
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+            {generatedLibrary.slice(0, 6).map((item) => (
+              <div
+                key={item.id}
+                data-testid={`library-game-card-${item.id}`}
+                className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3.5 flex flex-col justify-between gap-2.5 text-xs"
+              >
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-2 font-mono text-[11px]">
+                    <span className="font-bold text-amber-600 dark:text-amber-400 truncate">
+                      {item.projectionMode}
+                    </span>
+                    <span className="text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
+                      0x{item.variationSeed.toString(16).toUpperCase()}
+                    </span>
+                  </div>
+                  <div className="font-display text-sm font-semibold text-slate-900 dark:text-white truncate">
+                    {item.title}
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                    {item.genre} · {item.variationTag}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-200/70 dark:border-slate-800">
+                  {onPlayLibraryGame && (
+                    <button
+                      type="button"
+                      data-testid={`library-play-${item.id}`}
+                      onClick={() => onPlayLibraryGame(item)}
+                      className="inline-flex h-8 items-center gap-1 whitespace-nowrap shrink-0 rounded-lg bg-emerald-600 px-2.5 text-[11px] font-semibold text-white hover:bg-emerald-500"
+                    >
+                      <Play className="h-3 w-3" />
+                      Play
+                    </button>
+                  )}
+                  {onEditLibraryGame && (
+                    <button
+                      type="button"
+                      data-testid={`library-edit-${item.id}`}
+                      onClick={() => {
+                        onEditLibraryGame(item);
+                        setCustomizerOpen(true);
+                      }}
+                      className="inline-flex h-8 items-center gap-1 whitespace-nowrap shrink-0 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 text-[11px] font-semibold text-slate-800 dark:text-slate-100 hover:border-amber-500"
+                    >
+                      <Sliders className="h-3 w-3 text-amber-500" />
+                      Edit
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      downloadTextFile(
+                        generatePlayableHtml5Export(item.project),
+                        `${sanitizeSlug(item.title)}-playable.html`,
+                        'text/html;charset=utf-8'
+                      )
+                    }
+                    className="inline-flex h-8 items-center gap-1 whitespace-nowrap shrink-0 rounded-lg border border-slate-300 dark:border-slate-700 px-2.5 text-[11px] font-medium text-slate-700 dark:text-slate-300 hover:border-amber-500"
+                  >
+                    <Download className="h-3 w-3" />
+                    HTML5
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Standard Prompt vs AAA Pipeline Comparison */}
       {compareMode && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -734,6 +889,60 @@ export const DirectorGddPanel: React.FC<DirectorGddPanelProps> = ({
               <p className="text-slate-700 dark:text-slate-200 leading-snug">
                 {project.creativeSpec.technicalCompromises[0]}
               </p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 12-Axis Top-Game-Developer Creative DNA Matrix */}
+      {project.creativeDna && (
+        <div
+          data-testid="creative-dna-matrix"
+          className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-4 space-y-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="font-mono text-[11px] uppercase text-amber-600 dark:text-amber-400">
+                12-Axis Creative Game DNA · Anti-Clone PCG ({project.creativeDna.dnaId})
+              </div>
+              <div className="text-xs text-slate-600 dark:text-slate-300">
+                Novelty Distance:{' '}
+                <span data-testid="creative-dna-novelty" className="font-mono font-bold text-emerald-600 dark:text-emerald-400">
+                  {project.creativeDna.noveltyDistanceScore}%
+                </span>{' '}
+                · Hero: <span className="font-semibold text-slate-900 dark:text-white">{project.creativeDna.character.heroName}</span> ({project.creativeDna.character.archetypeTitle})
+              </div>
+            </div>
+            <div className="flex items-center gap-2 font-mono text-[11px]">
+              <span className="rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-amber-700 dark:text-amber-300">
+                {project.creativeDna.gameplay.activeMutatorLabel.toUpperCase()}
+              </span>
+              <span className="rounded-md border border-sky-500/40 bg-sky-500/10 px-2 py-0.5 text-sky-700 dark:text-sky-300">
+                {project.creativeDna.music.grooveLabel}
+              </span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-2.5 space-y-1">
+              <div className="font-mono text-[10px] uppercase text-amber-600 dark:text-amber-400">1. Character &amp; Perk</div>
+              <div className="font-semibold text-slate-900 dark:text-white truncate">{project.creativeDna.character.heroName} · {project.creativeDna.character.crestStyle.replace('_', ' ')}</div>
+              <div className="text-[11px] text-slate-600 dark:text-slate-400 truncate">{project.creativeDna.character.passivePerk}</div>
+            </div>
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-2.5 space-y-1">
+              <div className="font-mono text-[10px] uppercase text-rose-600 dark:text-rose-400">2. NPC Trio &amp; AI Director</div>
+              <div className="font-semibold text-slate-900 dark:text-white truncate">{project.creativeDna.npcs.map((n) => n.btPolicy.replace('_', ' ')).join(' / ')}</div>
+              <div className="text-[11px] text-slate-600 dark:text-slate-400 truncate">Tokens {project.creativeDna.ai.attackTokenCap} · {project.creativeDna.ai.wavePacingMode.replace(/_/g, ' ')}</div>
+            </div>
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-2.5 space-y-1">
+              <div className="font-mono text-[10px] uppercase text-sky-600 dark:text-sky-400">3. Gameplay, Physics &amp; IO</div>
+              <div className="font-semibold text-slate-900 dark:text-white truncate">{project.creativeDna.physics.physicsArchetypeLabel} ({project.creativeDna.physics.gravity}g)</div>
+              <div className="text-[11px] text-slate-600 dark:text-slate-400 truncate">{project.creativeDna.io.profileName} · {project.creativeDna.io.dashStyle.replace('_', ' ')}</div>
+            </div>
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-2.5 space-y-1">
+              <div className="font-mono text-[10px] uppercase text-emerald-600 dark:text-emerald-400">4. Art, HUD &amp; Mechanics</div>
+              <div className="font-semibold text-slate-900 dark:text-white truncate">{project.creativeDna.art.styleVariant.replace('_', ' ')} · {project.creativeDna.ui.vitalityShape} HUD</div>
+              <div className="text-[11px] text-slate-600 dark:text-slate-400 truncate">{project.creativeDna.mechanics.synergyComboLabel}</div>
             </div>
           </div>
         </div>
@@ -1212,6 +1421,263 @@ export const DirectorGddPanel: React.FC<DirectorGddPanelProps> = ({
       {/* Multi-Agent Architectural Blueprint & Event-Driven Sync Protocol */}
       {activeDocTab === 'blueprint' && (
         <div data-testid="multi-agent-blueprint-view" className="space-y-5">
+          {/* Formal Multi-Agent Interaction Protocol & Event-Driven Sync Layer (QOLBU-MAP-v14.0) */}
+          <div
+            data-testid="formal-map-v14-card"
+            className={`rounded-2xl border p-5 space-y-4 ${
+              formalProtocol.status === 'blocked'
+                ? 'border-rose-500/60 bg-rose-500/5'
+                : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/90'
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <p className="font-mono text-xs uppercase text-amber-600 dark:text-amber-400">
+                  {formalProtocol.protocolVersion} · Event-Driven Sync Layer ({formalProtocol.syncSnapshot.correlationId}) · Seal {formalProtocol.syncSnapshot.engineResearchSeal}
+                </p>
+                <h3 className="font-display text-base font-semibold text-slate-900 dark:text-white">
+                  Formal Multi-Agent Interaction Protocol &amp; Cross-Engine Sync Coordinator
+                </h3>
+                <p className="text-xs text-slate-600 dark:text-slate-300 font-mono">
+                  Tokens {formalProtocol.syncSnapshot.designTokenHash} · FSM {formalProtocol.syncSnapshot.stateChecksum} · {formalProtocol.engineResearch.enginesScanned} Engines Researched ({formalProtocol.engineResearch.targetDeviceMode})
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  data-testid="formal-map-barrier-badge"
+                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 font-mono text-[11px] font-bold uppercase ${
+                    formalProtocol.syncSnapshot.barrierSealed
+                      ? formalProtocol.status === 'repaired_and_sealed'
+                        ? 'border border-sky-500/40 bg-sky-500/10 text-sky-600 dark:text-sky-300'
+                        : 'border border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                      : 'border border-rose-500/50 bg-rose-500/15 text-rose-500'
+                  }`}
+                >
+                  {formalProtocol.syncSnapshot.barrierSealed
+                    ? formalProtocol.status === 'repaired_and_sealed'
+                      ? 'REPAIRED & SEALED'
+                      : 'BARRIER SEALED'
+                    : 'BARRIER BLOCKED'}
+                </span>
+                <button
+                  type="button"
+                  data-testid="verify-sync-barrier-btn"
+                  onClick={() => {
+                    const res = runFormalMultiAgentPipeline(project, { allowAutoRepair: true });
+                    setManualFormalPipeline(res.result);
+                  }}
+                  className="inline-flex h-8 items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 text-xs font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20"
+                >
+                  <ShieldCheck className="h-3.5 w-3.5" />
+                  Verify Sync Barrier
+                </button>
+                <button
+                  type="button"
+                  data-testid="test-drift-block-btn"
+                  onClick={() => {
+                    const driftedProj: StudioProjectState = {
+                      ...project,
+                      runtimeConfig: { ...project.runtimeConfig, skyHex: '#FF00AA' },
+                    };
+                    const blocked = runFormalMultiAgentPipeline(driftedProj, { allowAutoRepair: false });
+                    setManualFormalPipeline(blocked.result);
+                  }}
+                  className="inline-flex h-8 items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 text-xs font-semibold text-rose-600 dark:text-rose-300 hover:bg-rose-500/20"
+                >
+                  Test Drift Block
+                </button>
+                <button
+                  type="button"
+                  data-testid="export-protocol-spec-btn"
+                  onClick={() =>
+                    downloadTextFile(
+                      formalProtocol.protocolSpecMarkdown,
+                      `${sanitizeSlug(project.brief.title)}-formal-protocol-v14.md`,
+                      'text/markdown;charset=utf-8'
+                    )
+                  }
+                  className="inline-flex h-8 items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg bg-amber-500 px-3 text-xs font-semibold text-slate-950 hover:bg-amber-400"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Export Spec (.md)
+                </button>
+              </div>
+            </div>
+
+            {formalProtocol.blockedReasons.length > 0 && (
+              <div
+                data-testid="formal-map-blocked-alert"
+                className="rounded-xl border border-rose-500/50 bg-rose-500/10 p-3 text-xs text-rose-700 dark:text-rose-300 space-y-1"
+              >
+                <div className="font-mono text-[11px] font-bold uppercase">
+                  Sync Barrier Rejected Unverified Drift ({formalProtocol.blockedReasons.length})
+                </div>
+                {formalProtocol.blockedReasons.map((reason, idx) => (
+                  <div key={idx}>{reason}</div>
+                ))}
+              </div>
+            )}
+
+            {/* 6 Stage Sync Invariants */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs">
+              {formalProtocol.syncSnapshot.invariants.map((inv) => (
+                <div
+                  key={inv.id}
+                  className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3 space-y-1"
+                >
+                  <div className="flex items-center justify-between gap-2 font-mono text-[11px]">
+                    <span className="font-semibold text-slate-800 dark:text-slate-200 truncate">
+                      {inv.stagePair}
+                    </span>
+                    <span
+                      className={`font-bold shrink-0 ${
+                        !inv.passed
+                          ? 'text-rose-500'
+                          : inv.autoRepaired
+                            ? 'text-sky-500'
+                            : 'text-emerald-600 dark:text-emerald-400'
+                      }`}
+                    >
+                      {!inv.passed ? 'BLOCKED' : inv.autoRepaired ? 'REPAIRED' : 'SEALED'}
+                    </span>
+                  </div>
+                  <div className="font-medium text-slate-900 dark:text-white leading-snug">{inv.invariant}</div>
+                  <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400 truncate">{inv.detail}</div>
+                </div>
+              ))}
+            </div>
+
+            {/* Event-Driven Packet Sequence */}
+            <div className="space-y-1.5">
+              {formalProtocol.packets.map((pkt) => (
+                <div
+                  key={pkt.messageId}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 px-3 py-2 text-[11px]"
+                >
+                  <span className="font-mono font-semibold text-slate-900 dark:text-white">
+                    #{pkt.sequence} {pkt.sender} → {pkt.receiver} [{pkt.intent}]
+                  </span>
+                  <span className="text-slate-600 dark:text-slate-300 flex-1 min-w-[200px]">
+                    {pkt.summary}
+                  </span>
+                  <span className="font-mono tabular-nums text-amber-600 dark:text-amber-400 shrink-0">
+                    {pkt.topic} · {pkt.payloadHash} · {pkt.latencyMs}ms
+                  </span>
+                </div>
+              ))}
+            </div>
+
+            {/* Top-5 Cross-Engine Research Summary */}
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3.5 space-y-2 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-mono text-[11px] font-bold uppercase text-amber-600 dark:text-amber-400">
+                  Top-5 Matched Engines (From {formalProtocol.engineResearch.enginesScanned} Desktop &amp; Mobile Engines)
+                </span>
+                <span className="font-mono text-[11px] text-emerald-600 dark:text-emerald-400">
+                  {formalProtocol.engineResearch.efficiencyGainSummary}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+                {formalProtocol.engineResearch.topMatchedEngines.map((match) => (
+                  <div
+                    key={match.engine.id}
+                    className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-2.5 space-y-1"
+                  >
+                    <div className="flex items-center justify-between font-mono text-[11px]">
+                      <span className="font-bold text-slate-900 dark:text-white truncate">{match.engine.name}</span>
+                      <span className="text-emerald-600 dark:text-emerald-400 font-bold shrink-0">{match.fitScore}%</span>
+                    </div>
+                    <div className="font-mono text-[10px] text-slate-500">
+                      Mob {match.mobileFit}% · Desk {match.desktopFit}%
+                    </div>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-400 line-clamp-2">
+                      {match.engine.mungilAdapterStrategy}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* Event-Driven Triad Architecture (GDD Generator <-> Style Bible <-> Code Execution <-> Quality Assurance) */}
+          <div
+            data-testid="event-driven-triad-card"
+            className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-5 space-y-4"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <p className="font-mono text-xs uppercase text-amber-600 dark:text-amber-400">
+                  {edpTrace.protocolVersion} · Event-Driven Pipeline ({edpTrace.correlationId}) · Latency {edpTrace.totalLatencyMs}ms
+                </p>
+                <h3 className="font-display text-base font-semibold text-slate-900 dark:text-white">
+                  GDD Generator · Style Bible · Code Execution · Quality Assurance Protocol
+                </h3>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-mono text-[11px] text-emerald-600 dark:text-emerald-400 tabular-nums">
+                  Style Lock: {edpTrace.designTokenHash} · Rounds: {edpTrace.feedbackRounds} · {edpTrace.finalStatus.toUpperCase()}
+                </span>
+                <button
+                  type="button"
+                  data-testid="run-edp-triad-btn"
+                  onClick={() => {
+                    const res = runEventDrivenTriadOrchestration(project, {
+                      liveDrawCalls: 40,
+                      liveMemoryMb: 295,
+                    });
+                    setManualEdpTrace(res.trace);
+                  }}
+                  className="inline-flex h-8 items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 text-xs font-semibold text-sky-700 dark:text-sky-300 hover:bg-sky-500/20"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  Test Feedback Repair
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+              {edpTrace.roles.map((r) => (
+                <div
+                  key={r.role}
+                  className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3 space-y-1"
+                >
+                  <div className="flex items-center justify-between gap-1 font-mono text-[11px]">
+                    <span className="font-bold text-amber-600 dark:text-amber-400">{r.role}</span>
+                    <span className="font-bold uppercase text-emerald-600 dark:text-emerald-400">
+                      {r.status}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-slate-600 dark:text-slate-400">Role Alias: {r.alias}</div>
+                  <div className="font-mono text-[10px] text-slate-500 truncate">
+                    Pub: {r.publishedTopic}
+                  </div>
+                  <div className="font-mono text-[10px] text-slate-500 truncate tabular-nums">
+                    CRC {r.checksum}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="space-y-1.5">
+              {edpTrace.hops.map((hop) => (
+                <div
+                  key={hop.sequence}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 px-3 py-2 text-[11px]"
+                >
+                  <span className="font-mono font-semibold text-slate-900 dark:text-white">
+                    #{hop.sequence} {hop.from} → {hop.to} ({hop.topic})
+                  </span>
+                  <span className="text-slate-600 dark:text-slate-300 flex-1 min-w-[200px]">
+                    {hop.payloadSummary}
+                  </span>
+                  <span className="font-mono tabular-nums text-emerald-600 dark:text-emerald-400 shrink-0">
+                    {hop.latencyMs}ms · {hop.channel.toUpperCase()}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+
           {/* Master Orchestration Controller (GDD Generator · Asset Pipeline · Logic Agents) */}
           <div
             data-testid="master-orchestrator-card"
